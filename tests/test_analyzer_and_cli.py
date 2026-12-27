@@ -1,0 +1,252 @@
+"""Hermetic tests for multi-module JVM analyzer, empirical path roles, reachability, and CLI."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import py_jacoco
+from py_jacoco.cli import main as cli_main
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_empirical_path_roles_and_multi_module_reachability(tmp_path: Path) -> None:
+    # Root multi-module Maven pom.xml
+    _write(
+        tmp_path / "pom.xml",
+        """<project><artifactId>demo-parent</artifactId>
+        <modules><module>core</module><module>scala-mod</module><module>test-framework</module></modules>
+        </project>""",
+    )
+    _write(tmp_path / "core/pom.xml", "<project><artifactId>core</artifactId></project>")
+    _write(tmp_path / "scala-mod/pom.xml", "<project><artifactId>scala-mod</artifactId></project>")
+    _write(tmp_path / "test-framework/pom.xml", "<project><artifactId>test-framework</artifactId></project>")
+
+    # 1. Production file in `samples/` and `evaluation/` and `integration/` INSIDE src/main/java MUST stay prod!
+    _write(
+        tmp_path / "core/src/main/java/org/example/samples/integration/evaluation/Engine.java",
+        """package org.example.samples.integration.evaluation;
+        import org.example.helper.InternalHelper;
+        public class Engine {
+            public static class Config {}
+            public static int RUN = 1;
+            InternalHelper h;
+        }
+        """,
+    )
+    # 2. Transitive internal helper imported by Engine.java (not imported directly by tests)
+    _write(
+        tmp_path / "core/src/main/java/org/example/helper/InternalHelper.java",
+        "package org.example.helper; public class InternalHelper {}\n",
+    )
+    # 3. MR-JAR Java 11 source file (`src/main/java11/`)
+    _write(
+        tmp_path / "core/src/main/java11/org/example/mr/FastPath.java",
+        "package org.example.mr; public class FastPath {}\n",
+    )
+    # 4. SPI-registered provider (no direct unit test import)
+    _write(
+        tmp_path / "core/src/main/java/org/example/spi/CustomProvider.java",
+        "package org.example.spi; public class CustomProvider {}\n",
+    )
+    _write(
+        tmp_path / "core/src/main/resources/META-INF/services/org.example.spi.Provider",
+        "# SPI registration\norg.example.spi.CustomProvider\n",
+    )
+    # 5. Scala production file in multi-module repo
+    _write(
+        tmp_path / "scala-mod/src/main/scala/org/example/scala/Broker.scala",
+        "package org.example.scala\nclass Broker\n",
+    )
+    # 6. Excluded non-prod files: testFixtures, test-framework, benchmark
+    _write(
+        tmp_path / "core/src/testFixtures/java/org/example/fixtures/FakeClock.java",
+        "package org.example.fixtures; public class FakeClock {}\n",
+    )
+    _write(
+        tmp_path / "test-framework/src/main/java/org/example/tf/Harness.java",
+        "package org.example.tf; public class Harness {}\n",
+    )
+    # 7. Non-executable descriptor
+    _write(
+        tmp_path / "core/src/main/java/org/example/package-info.java",
+        "package org.example;\n",
+    )
+
+    # 8. Executable tests covering static import, inner class import, wildcard import, and Scala grouped import
+    _write(
+        tmp_path / "core/src/test/java/org/example/EngineTest.java",
+        """package org.example;
+        import static org.example.samples.integration.evaluation.Engine.RUN;
+        import org.example.samples.integration.evaluation.Engine.Config;
+        import org.example.mr.*;
+        import org.junit.jupiter.api.Test;
+        class EngineTest { @Test void runs() {} }
+        """,
+    )
+    _write(
+        tmp_path / "scala-mod/src/test/scala/org/example/scala/BrokerSpec.scala",
+        """package org.example.scala
+        import org.example.scala.{Broker => B}
+        class BrokerSpec extends AnyFunSuite { test("works") {} }
+        """,
+    )
+    # 9. Non-executable POJO helper in src/test/java -> MUST be classified as test_helper!
+    _write(
+        tmp_path / "core/src/test/java/org/example/SamplePojo.java",
+        "package org.example; public class SamplePojo { public String name; }\n",
+    )
+
+    graph = py_jacoco.discover_build_graph(tmp_path)
+    assert "maven" in graph.build_systems
+    assert len(graph.modules) == 4
+
+    report = py_jacoco.analyze_repository(tmp_path)
+    # Strict epistemic separation: no runtime artifacts => static_reachability, coverage_pct=None
+    assert report.mode == "static_reachability"
+    assert report.line_coverage_pct is None
+
+    by_path = {f.rel_path: f for f in report.files}
+    prod = [f for f in report.files if f.role == "production"]
+    assert len(prod) == 5
+
+    # samples/integration/evaluation inside src/main/java stayed production & direct_import
+    eng = by_path["core/src/main/java/org/example/samples/integration/evaluation/Engine.java"]
+    assert eng.role == "production"
+    assert eng.status == "unmeasured"
+    assert eng.coverage_pct is None
+    assert eng.reachability == "direct_import"
+    assert "core/src/test/java/org/example/EngineTest.java" in eng.linked_tests
+
+    # Transitive reachability reached InternalHelper
+    helper = by_path["core/src/main/java/org/example/helper/InternalHelper.java"]
+    assert helper.reachability == "transitive_import"
+
+    # MR-JAR java11 file reached via wildcard import
+    mr = by_path["core/src/main/java11/org/example/mr/FastPath.java"]
+    assert mr.reachability == "wildcard_import"
+
+    # SPI provider reached via META-INF/services
+    spi = by_path["core/src/main/java/org/example/spi/CustomProvider.java"]
+    assert spi.reachability == "spi_harness"
+
+    # Scala file reached via Scala grouped import
+    scala_f = by_path["scala-mod/src/main/scala/org/example/scala/Broker.scala"]
+    assert scala_f.language == "scala"
+    assert scala_f.reachability == "direct_import"
+
+    # Test helper POJO separated from executable tests
+    assert "core/src/test/java/org/example/SamplePojo.java" in report.test_helper_files
+    assert "core/src/test/java/org/example/SamplePojo.java" not in report.test_files
+    assert len(report.test_files) == 2
+
+    # testFixtures & test-framework excluded from production
+    assert "core/src/testFixtures/java/org/example/fixtures/FakeClock.java" in report.excluded_non_prod_files
+    assert "test-framework/src/main/java/org/example/tf/Harness.java" in report.excluded_non_prod_files
+
+
+def test_partial_runtime_artifact_produces_hybrid_mode_without_fabricating_zero(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "src/main/java/com/demo/Measured.java",
+        "package com.demo; public class Measured {}\n",
+    )
+    _write(
+        tmp_path / "src/main/java/com/demo/Unmeasured.java",
+        "package com.demo; public class Unmeasured {}\n",
+    )
+    _write(
+        tmp_path / "target/site/jacoco/jacoco.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">
+        <report name="partial">
+          <package name="com/demo">
+            <class name="com/demo/Measured" sourcefilename="Measured.java">
+              <counter type="LINE" missed="1" covered="9"/>
+              <counter type="INSTRUCTION" missed="2" covered="18"/>
+              <counter type="CLASS" missed="0" covered="1"/>
+            </class>
+            <sourcefile name="Measured.java">
+              <counter type="LINE" missed="1" covered="9"/>
+              <counter type="INSTRUCTION" missed="2" covered="18"/>
+            </sourcefile>
+            <counter type="LINE" missed="1" covered="9"/>
+            <counter type="INSTRUCTION" missed="2" covered="18"/>
+            <counter type="CLASS" missed="0" covered="1"/>
+          </package>
+          <counter type="LINE" missed="1" covered="9"/>
+          <counter type="INSTRUCTION" missed="2" covered="18"/>
+          <counter type="CLASS" missed="0" covered="1"/>
+        </report>
+        """,
+    )
+    report = py_jacoco.analyze_repository(tmp_path)
+    assert report.mode == "hybrid"
+    by_path = {f.rel_path: f for f in report.files}
+    assert by_path["src/main/java/com/demo/Measured.java"].status == "measured"
+    assert by_path["src/main/java/com/demo/Measured.java"].coverage_pct == pytest.approx(90.0)
+    # Unmeasured file MUST NOT be fabricated as 0.0%
+    assert by_path["src/main/java/com/demo/Unmeasured.java"].status == "unmeasured"
+    assert by_path["src/main/java/com/demo/Unmeasured.java"].coverage_pct is None
+
+    payload = py_jacoco.to_enaible_json(report)
+    assert payload["mode"] == "hybrid"
+    assert payload["summary"]["measured_files"] == 1
+    assert payload["summary"]["unmeasured_files"] == 1
+
+
+def test_cli_subcommands(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    xml_path = FIXTURES / "semver4j" / "jacoco.xml"
+    exec_path = FIXTURES / "semver4j" / "jacoco.exec"
+
+    # report --enaible-json
+    assert cli_main(["report", str(xml_path), "--enaible-json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["tool"] == "py-jacoco"
+    assert out["summary"]["counters"]["line"]["covered"] == 674
+
+    # report --format csv
+    assert cli_main(["report", str(xml_path), "--format", "csv"]) == 0
+    csv_out = capsys.readouterr().out
+    assert csv_out.startswith("GROUP,PACKAGE,CLASS,")
+
+    # exec-info --json
+    assert cli_main(["exec-info", str(exec_path), "--json"]) == 0
+    exec_out = json.loads(capsys.readouterr().out)
+    assert exec_out["format_version"] == "0x1007"
+    assert exec_out["total_classes"] > 100
+
+    # check pass & fail
+    assert cli_main(["check", str(xml_path), "--rule", "BUNDLE:LINE:COVEREDRATIO:min=0.95"]) == 0
+    capsys.readouterr()
+    assert cli_main(["check", str(xml_path), "--rule", "BUNDLE:LINE:COVEREDRATIO:min=0.999", "--json"]) == 1
+    check_out = json.loads(capsys.readouterr().out)
+    assert check_out["passed"] is False
+    assert len(check_out["violations"]) == 1
+
+    # merge reports -> json & merge .exec -> .exec
+    merged_json = tmp_path / "merged.json"
+    assert cli_main(["merge", str(xml_path), str(FIXTURES / "scoverage" / "scoverage.xml"), "-o", str(merged_json)]) == 0
+    capsys.readouterr()
+    merged_payload = json.loads(merged_json.read_text(encoding="utf-8"))
+    assert merged_payload["summary"]["counters"]["line"]["covered"] == 680
+
+    merged_exec = tmp_path / "merged.exec"
+    assert cli_main(["merge", str(exec_path), str(exec_path), "--format", "exec", "-o", str(merged_exec)]) == 0
+    capsys.readouterr()
+    assert merged_exec.is_file()
+
+    # analyze on temp project
+    _write(tmp_path / "proj/src/main/java/com/a/App.java", "package com.a; public class App {}\n")
+    assert cli_main(["analyze", str(tmp_path / "proj"), "--enaible-json"]) == 0
+    an_out = json.loads(capsys.readouterr().out)
+    assert an_out["mode"] == "static_reachability"
+    assert an_out["summary"]["production_files"] == 1

@@ -1,0 +1,326 @@
+"""Hermetic unit and golden-fixture parity tests for JaCoCo XML/CSV/.exec, Scoverage, merge, and check."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+import py_jacoco
+from py_jacoco.exec_reader import _decode_modified_utf8, _encode_modified_utf8
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SEMVER4J_XML = FIXTURES / "semver4j" / "jacoco.xml"
+SEMVER4J_CSV = FIXTURES / "semver4j" / "jacoco.csv"
+SEMVER4J_EXEC = FIXTURES / "semver4j" / "jacoco.exec"
+SCOVERAGE_XML = FIXTURES / "scoverage" / "scoverage.xml"
+
+
+def test_semver4j_xml_vs_csv_exact_counter_parity() -> None:
+    xml_report = py_jacoco.parse_jacoco_xml(SEMVER4J_XML)
+    csv_report = py_jacoco.parse_jacoco_csv(SEMVER4J_CSV)
+
+    assert xml_report.name == "semver4j"
+    assert xml_report.mode == "runtime"
+    assert len(xml_report.sessions) == 1
+    assert len(xml_report.packages) == 4
+
+    # 0.00 pp parity across all 6 JaCoCo counters
+    for ct in py_jacoco.COUNTER_TYPES:
+        xc = xml_report.counter(ct)
+        cc = csv_report.counter(ct)
+        assert xc.missed == cc.missed, f"{ct} missed mismatch: {xc} vs {cc}"
+        assert xc.covered == cc.covered, f"{ct} covered mismatch: {xc} vs {cc}"
+        assert xc.covered_pct == cc.covered_pct
+
+    assert xml_report.line_counter.covered == 674
+    assert xml_report.line_counter.missed == 14
+    assert xml_report.instruction_counter.covered == 3944
+    assert xml_report.instruction_counter.missed == 70
+    assert xml_report.branch_counter.covered == 319
+    assert xml_report.branch_counter.missed == 18
+    assert xml_report.class_counter.covered == 26
+    assert xml_report.class_counter.missed == 0
+
+
+def test_semver4j_csv_serialization_matches_authentic_jacoco_csv() -> None:
+    xml_report = py_jacoco.parse_jacoco_xml(SEMVER4J_XML)
+    rendered = py_jacoco.to_jacoco_csv(xml_report)
+    expected = SEMVER4J_CSV.read_text(encoding="utf-8")
+
+    # Compare normalized lines (ignoring CRLF vs LF)
+    assert rendered.splitlines() == expected.splitlines()
+
+
+def test_semver4j_exec_binary_reader_and_roundtrip(tmp_path: Path) -> None:
+    exec_data = py_jacoco.parse_jacoco_exec(SEMVER4J_EXEC)
+    assert exec_data.format_version == 0x1007
+    assert len(exec_data.sessions) == 1
+    assert exec_data.sessions[0].id.startswith("CDHVC2HW3L-")
+    assert exec_data.total_classes > 100
+    assert exec_data.total_probes > 0
+    assert exec_data.hit_probes > 0
+
+    # Verify a known class from semver4j is present with hits
+    semver_classes = exec_data.get_by_name("org/semver4j/Semver")
+    assert len(semver_classes) == 1
+    assert semver_classes[0].hit_count > 0
+    assert semver_classes[0].probe_count >= semver_classes[0].hit_count
+
+    # Round-trip serialize -> write -> re-parse must be identical
+    out_exec = tmp_path / "roundtrip.exec"
+    py_jacoco.write_jacoco_exec(exec_data, out_exec)
+    reparsed = py_jacoco.parse_jacoco_exec(out_exec)
+    assert reparsed == exec_data
+
+
+def test_exec_merge_bitwise_or_and_incompatibility_error(tmp_path: Path) -> None:
+    d1 = py_jacoco.ExecData(
+        format_version=0x1007,
+        sessions=(py_jacoco.SessionInfo(id="sess-a", start_time=100, dump_time=200),),
+        classes=(
+            py_jacoco.ExecClassData(
+                class_id=0x123456789ABCDEF0,
+                class_name="com/example/Foo",
+                probes=(True, False, False, True, False, False, False, False, True),
+            ),
+        ),
+    )
+    d2 = py_jacoco.ExecData(
+        format_version=0x1007,
+        sessions=(py_jacoco.SessionInfo(id="sess-b", start_time=300, dump_time=400),),
+        classes=(
+            py_jacoco.ExecClassData(
+                class_id=0x123456789ABCDEF0,
+                class_name="com/example/Foo",
+                probes=(False, True, False, False, True, False, False, False, False),
+            ),
+            py_jacoco.ExecClassData(
+                class_id=-42,
+                class_name="com/example/Bar",
+                probes=(True, True),
+            ),
+        ),
+    )
+    p1 = py_jacoco.write_jacoco_exec(d1, tmp_path / "a.exec")
+    p2 = py_jacoco.write_jacoco_exec(d2, tmp_path / "b.exec")
+    merged = py_jacoco.merge_exec_files([p1, p2])
+
+    assert len(merged.sessions) == 2
+    assert merged.total_classes == 2
+    foo = merged.get_by_id(0x123456789ABCDEF0)
+    assert foo is not None
+    assert foo.probes == (True, True, False, True, True, False, False, False, True)
+    assert foo.hit_count == 5
+
+    # Concatenated raw .exec streams (JaCoCo append mode) also merge cleanly
+    concat_bytes = p1.read_bytes() + p2.read_bytes()
+    from_concat = py_jacoco.parse_jacoco_exec(concat_bytes)
+    assert from_concat.total_classes == 2
+    foo_concat = from_concat.get_by_id(0x123456789ABCDEF0)
+    assert foo_concat is not None
+    assert foo_concat.probes == foo.probes
+
+    # Incompatible class name for same class ID raises ValueError
+    bad = py_jacoco.ExecData(
+        format_version=0x1007,
+        sessions=(),
+        classes=(
+            py_jacoco.ExecClassData(
+                class_id=0x123456789ABCDEF0,
+                class_name="com/example/DifferentName",
+                probes=(True, False, False, True, False, False, False, False, True),
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="Incompatible class ID"):
+        py_jacoco.merge_exec_data([d1, bad])
+
+
+def test_modified_utf8_roundtrip() -> None:
+    for sample in ("com/example/App", "pkg/Ümlaut$1", "null\x00byte", "emoji_\U0001F600"):
+        encoded = _encode_modified_utf8(sample)
+        assert _decode_modified_utf8(encoded) == sample
+
+
+def test_xml_entity_and_xxe_safety() -> None:
+    xxe_payload = (
+        '<?xml version="1.0"?>'
+        '<!DOCTYPE report [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]>'
+        '<report name="&lol2;"/>'
+    )
+    with pytest.raises(ValueError, match="forbidden"):
+        py_jacoco.parse_jacoco_xml(xxe_payload)
+
+    system_dtd = (
+        '<?xml version="1.0"?>'
+        '<!DOCTYPE report SYSTEM "file:///etc/passwd">'
+        '<report name="bad"/>'
+    )
+    with pytest.raises(ValueError, match="forbidden"):
+        py_jacoco.parse_jacoco_xml(system_dtd)
+
+    # Standard JaCoCo PUBLIC DTD is permitted safely
+    valid = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">'
+        '<report name="ok"><counter type="LINE" missed="1" covered="3"/></report>'
+    )
+    rep = py_jacoco.parse_jacoco_xml(valid)
+    assert rep.line_counter.covered == 3
+
+
+def test_grouped_aggregate_jacoco_xml() -> None:
+    agg_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">
+    <report name="multi-mod-agg">
+      <group name="mod-a">
+        <package name="com/example/a">
+          <class name="com/example/a/Alpha" sourcefilename="Alpha.java">
+            <counter type="INSTRUCTION" missed="1" covered="9"/>
+            <counter type="LINE" missed="1" covered="4"/>
+            <counter type="CLASS" missed="0" covered="1"/>
+          </class>
+          <counter type="INSTRUCTION" missed="1" covered="9"/>
+          <counter type="LINE" missed="1" covered="4"/>
+          <counter type="CLASS" missed="0" covered="1"/>
+        </package>
+      </group>
+      <group name="mod-b">
+        <package name="com/example/b">
+          <class name="com/example/b/Beta" sourcefilename="Beta.java">
+            <counter type="INSTRUCTION" missed="0" covered="10"/>
+            <counter type="LINE" missed="0" covered="5"/>
+            <counter type="CLASS" missed="0" covered="1"/>
+          </class>
+          <counter type="INSTRUCTION" missed="0" covered="10"/>
+          <counter type="LINE" missed="0" covered="5"/>
+          <counter type="CLASS" missed="0" covered="1"/>
+        </package>
+      </group>
+      <counter type="INSTRUCTION" missed="1" covered="19"/>
+      <counter type="LINE" missed="1" covered="9"/>
+      <counter type="CLASS" missed="0" covered="2"/>
+    </report>
+    """
+    rep = py_jacoco.parse_jacoco_xml(agg_xml)
+    assert len(rep.packages) == 2
+    assert rep.line_coverage_pct == pytest.approx(90.0)
+    assert rep.instruction_coverage_pct == pytest.approx(95.0)
+
+
+def test_scoverage_xml_parsing_and_merge_with_jacoco() -> None:
+    scov = py_jacoco.parse_scoverage_xml(SCOVERAGE_XML)
+    assert scov.source_format == "scoverage_xml"
+    # 8 non-ignored statements (1 ignored skipped): 6 invoked, 2 missed
+    assert scov.instruction_counter.covered == 6
+    assert scov.instruction_counter.missed == 2
+    assert scov.instruction_coverage_pct == pytest.approx(75.0)
+    # 3 branch statements: 2 invoked, 1 missed
+    assert scov.branch_counter.covered == 2
+    assert scov.branch_counter.missed == 1
+    assert scov.line_counter.covered == 6
+    assert scov.line_counter.missed == 2
+    assert scov.class_counter.covered == 2
+    assert scov.class_counter.missed == 0
+
+    # Merge Java JaCoCo + Scala Scoverage seamlessly
+    java_rep = py_jacoco.parse_jacoco_xml(SEMVER4J_XML)
+    merged = py_jacoco.merge_reports([java_rep, scov], name="polyglot-jvm")
+    assert merged.instruction_counter.covered == java_rep.instruction_counter.covered + 6
+    assert merged.instruction_counter.missed == java_rep.instruction_counter.missed + 2
+    assert merged.branch_counter.covered == java_rep.branch_counter.covered + 2
+    assert merged.branch_counter.missed == java_rep.branch_counter.missed + 1
+    assert merged.line_counter.covered == java_rep.line_counter.covered + 6
+    assert merged.line_counter.missed == java_rep.line_counter.missed + 2
+
+
+def test_overlapping_report_merge_unions_lines() -> None:
+    xml_a = """<report name="unit">
+      <package name="com/example">
+        <class name="com/example/Calc" sourcefilename="Calc.java">
+          <method name="add" desc="(II)I" line="10">
+            <counter type="INSTRUCTION" missed="5" covered="5"/>
+            <counter type="LINE" missed="1" covered="1"/>
+            <counter type="METHOD" missed="0" covered="1"/>
+          </method>
+          <counter type="INSTRUCTION" missed="5" covered="5"/>
+          <counter type="LINE" missed="1" covered="1"/>
+          <counter type="METHOD" missed="0" covered="1"/>
+          <counter type="CLASS" missed="0" covered="1"/>
+        </class>
+        <sourcefile name="Calc.java">
+          <line nr="10" mi="0" ci="5" mb="0" cb="0"/>
+          <line nr="11" mi="5" ci="0" mb="0" cb="0"/>
+          <counter type="LINE" missed="1" covered="1"/>
+        </sourcefile>
+      </package>
+    </report>"""
+    xml_b = """<report name="integration">
+      <package name="com/example">
+        <class name="com/example/Calc" sourcefilename="Calc.java">
+          <method name="add" desc="(II)I" line="10">
+            <counter type="INSTRUCTION" missed="0" covered="10"/>
+            <counter type="LINE" missed="0" covered="2"/>
+            <counter type="METHOD" missed="0" covered="1"/>
+          </method>
+          <counter type="INSTRUCTION" missed="0" covered="10"/>
+          <counter type="LINE" missed="0" covered="2"/>
+          <counter type="METHOD" missed="0" covered="1"/>
+          <counter type="CLASS" missed="0" covered="1"/>
+        </class>
+        <sourcefile name="Calc.java">
+          <line nr="10" mi="5" ci="0" mb="0" cb="0"/>
+          <line nr="11" mi="0" ci="5" mb="0" cb="0"/>
+          <counter type="LINE" missed="1" covered="1"/>
+        </sourcefile>
+      </package>
+    </report>"""
+    merged = py_jacoco.merge_reports(
+        [py_jacoco.parse_jacoco_xml(xml_a), py_jacoco.parse_jacoco_xml(xml_b)]
+    )
+    sf = merged.packages[0].sourcefiles[0]
+    assert sf.counters["LINE"].covered == 2
+    assert sf.counters["LINE"].missed == 0
+
+
+def test_check_rules_across_all_levels() -> None:
+    report = py_jacoco.parse_jacoco_xml(SEMVER4J_XML)
+
+    passing = py_jacoco.check_rules(
+        report,
+        [
+            py_jacoco.CheckRule(element="BUNDLE", counter="LINE", value="COVEREDRATIO", minimum=0.95),
+            py_jacoco.CheckRule(element="BUNDLE", counter="BRANCH", value="COVEREDRATIO", minimum=0.90),
+            py_jacoco.CheckRule(element="BUNDLE", counter="CLASS", value="MISSEDCOUNT", maximum=0),
+            py_jacoco.CheckRule(
+                element="PACKAGE",
+                counter="INSTRUCTION",
+                value="COVEREDRATIO",
+                minimum=0.90,
+                includes=("org/semver4j/*",),
+            ),
+        ],
+    )
+    assert passing.passed
+    assert len(passing.violations) == 0
+
+    failing = py_jacoco.check_rules(
+        report,
+        [
+            py_jacoco.CheckRule(element="BUNDLE", counter="LINE", value="COVEREDRATIO", minimum=0.99),
+            py_jacoco.CheckRule(element="SOURCEFILE", counter="LINE", value="MISSEDCOUNT", maximum=2),
+            py_jacoco.CheckRule(element="METHOD", counter="INSTRUCTION", value="COVEREDRATIO", minimum=1.0),
+        ],
+    )
+    assert not failing.passed
+    assert len(failing.violations) >= 3
+
+    parsed_rule = py_jacoco.parse_check_rule(
+        "PACKAGE:BRANCH:COVEREDRATIO:min=0.75:include=org/semver4j/*:exclude=org/semver4j/range"
+    )
+    assert parsed_rule.element == "PACKAGE"
+    assert parsed_rule.counter == "BRANCH"
+    assert parsed_rule.minimum == 0.75
+    assert parsed_rule.includes == ("org/semver4j/*",)
+    assert parsed_rule.excludes == ("org/semver4j/range",)

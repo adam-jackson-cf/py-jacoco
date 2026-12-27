@@ -1,0 +1,106 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "py-jacoco"
+dynamic = ["version"]
+description = "Zero-dependency pure-Python 3.12+ port of JaCoCo (.exec, XML, CSV) and Scoverage with multi-module JVM reachability"
+readme = { file = "README.md", content-type = "text/markdown" }
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+requires-python = ">=3.12"
+authors = [{ name = "Adam Jackson", email = "adam.jackson@createfuture.com" }]
+maintainers = [{ name = "Adam Jackson", email = "adam.jackson@createfuture.com" }]
+keywords = [
+    "jacoco",
+    "scoverage",
+    "coverage",
+    "java",
+    "kotlin",
+    "scala",
+    "jvm",
+    "maven",
+    "gradle",
+    "testing",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.scripts]
+py-jacoco = "py_jacoco.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/adam-jackson-cf/py-jacoco"
+Repository = "https://github.com/adam-jackson-cf/py-jacoco"
+Issues = "https://github.com/adam-jackson-cf/py-jacoco/issues"
+Changelog = "https://github.com/adam-jackson-cf/py-jacoco/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.14.0",
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+    "twine>=6.1.0",
+]
+
+[tool.hatch.version]
+path = "src/py_jacoco/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/py_jacoco"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/py_jacoco",
+    "/tests",
+    "/docs",
+    "/checks",
+    "/README.md",
+    "/LICENSE",
+    "/THIRD_PARTY_NOTICES.md",
+    "/CHANGELOG.md",
+    "/SECURITY.md",
+    "/pyproject.toml",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["py_jacoco", "tests"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+warn_unused_ignores = true
+mypy_path = "src"
+packages = ["py_jacoco"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "live_oracle: live differential parity tests requiring JDK + Maven/JaCoCo",
+    "corpus: 7-repo local JVM corpus parity tests",
+]

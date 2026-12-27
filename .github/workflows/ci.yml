@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run ruff check src tests
+      - run: uv run mypy --strict src/py_jacoco
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: ubuntu-latest
+            python-version: "3.14"
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: uv sync --frozen
+      - run: uv run pytest -v -m "not live_oracle and not corpus"
+
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Check distribution metadata with twine
+        run: uv run twine check --strict dist/*
+      - name: Verify wheel and sdist contents
+        run: |
+          uv run python - <<'PY'
+          import tarfile, zipfile
+          from pathlib import Path
+
+          whl = next(Path("dist").glob("py_jacoco-*.whl"))
+          with zipfile.ZipFile(whl) as zf:
+              names = set(zf.namelist())
+              assert "py_jacoco/py.typed" in names, "Missing py.typed in wheel"
+              assert any(n.endswith("licenses/LICENSE") for n in names), "Missing LICENSE in wheel"
+              assert any(n.endswith("licenses/THIRD_PARTY_NOTICES.md") for n in names), "Missing THIRD_PARTY_NOTICES.md in wheel"
+              assert not any("HANDOFF.md" in n for n in names), "HANDOFF.md leaked into wheel"
+
+          sdist = next(Path("dist").glob("py_jacoco-*.tar.gz"))
+          with tarfile.open(sdist, "r:gz") as tf:
+              names = tf.getnames()
+              assert any(n.endswith("/LICENSE") for n in names), "Missing LICENSE in sdist"
+              assert any(n.endswith("/THIRD_PARTY_NOTICES.md") for n in names), "Missing THIRD_PARTY_NOTICES.md in sdist"
+              assert any(n.endswith("/README.md") for n in names), "Missing README.md in sdist"
+              assert any(n.endswith("/CHANGELOG.md") for n in names), "Missing CHANGELOG.md in sdist"
+              assert not any("HANDOFF.md" in n for n in names), "HANDOFF.md leaked into sdist"
+          print("Archive verification passed:", whl.name, sdist.name)
+          PY
+      - name: Isolated --no-deps wheel and sdist smoke tests
+        run: |
+          for dist_file in dist/py_jacoco-*.whl dist/py_jacoco-*.tar.gz; do
+            TMP_VENV="$(mktemp -d)"
+            uv venv --python 3.12 "${TMP_VENV}"
+            uv pip install --python "${TMP_VENV}/bin/python" --no-deps "${dist_file}"
+            "${TMP_VENV}/bin/py-jacoco" --version
+            "${TMP_VENV}/bin/python" -c "import py_jacoco; assert py_jacoco.__version__"
+            rm -rf "${TMP_VENV}"
+          done

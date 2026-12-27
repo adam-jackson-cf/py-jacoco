@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to `py-jacoco` will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-27
+
+### Added
+- Zero-dependency pure-Python 3.12+ JaCoCo analysis engine supporting `jacoco.xml`, `jacoco.csv`, binary `.exec` (wire format `0xC0C0` v`0x1007`), and Scala `scoverage.xml`.
+- Entity-safe stdlib XML parsing rejecting `<!ENTITY` declarations and internal DTD subsets while accepting standard JaCoCo `report.dtd` headers.
+- Binary `.exec` reader, writer, and multi-session merger with Java Modified UTF-8 decoding, compact varint probe bitsets, and class compatibility checks.
+- Multi-module Maven/Gradle coverage report discovery and merging (`jacoco.xml`, `jacoco-aggregate/jacoco.xml`, `jacocoTestReport.xml`, `scoverage.xml`).
+- JaCoCo `check` limit/ratio rule evaluator (`INSTRUCTION`, `BRANCH`, `LINE`, `COMPLEXITY`, `METHOD`, `CLASS` across `BUNDLE`, `PACKAGE`, `CLASS`, `SOURCEFILE`, `METHOD`).
+- Multi-module Maven (`pom.xml`) and Gradle (`settings.gradle` / `settings.gradle.kts`) build graph and JVM source root mapper supporting Java, Kotlin, Scala, and Multi-Release JAR directories (`src/main/java11/`).
+- Full Java/Kotlin/Scala import and package reachability resolver (`import static`, inner classes, wildcard imports, same-package visibility, transitive closure, zero `[:12]` caps).
+- Empirical JVM path-role hygiene protecting `src/main/{java,kotlin,scala}/` from false `samples`/`integration`/`evaluation`/`spec` exclusions while separating `src/testFixtures/`, `test-framework/`, `testsuite/`, and non-executable `src/test/` POJO helpers.
+- JVM black-box, SPI (`META-INF/services/*`), and integration harness detection (`@SpringBootTest`, `@QuarkusTest`, `@Tag("integration")`, Arquillian, Testcontainers, `*IT.java`, Ducktape, Playwright, OSS-Fuzz).
+- Strict epistemic separation between measured runtime coverage (`mode="runtime"` / `"hybrid"`) and static reachability (`mode="static_reachability"`), with `to_jacoco_csv()` and `to_enaible_json()` serializers.
+- Zero-dependency CLI (`py-jacoco` / `python -m py_jacoco`) with `report`, `exec-info`, `merge`, `check`, and `analyze` subcommands.
+- Live differential parity harness verified against upstream JaCoCo (`0.00 pp` counter parity) and 7-repo real JVM corpus parity tests.

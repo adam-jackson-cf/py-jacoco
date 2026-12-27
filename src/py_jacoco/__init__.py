@@ -1,0 +1,93 @@
+"""Zero-dependency pure-Python 3.12+ port of JaCoCo (.exec, XML, CSV) and Scoverage."""
+
+from __future__ import annotations
+
+__version__ = "0.1.0"
+
+from py_jacoco.analyzer import analyze_repository, discover_coverage_artifacts
+from py_jacoco.build_graph import BuildGraph, ModuleInfo, discover_build_graph
+from py_jacoco.check import check_rules, parse_check_rule
+from py_jacoco.exec_reader import (
+    FORMAT_VERSION,
+    MAGIC_NUMBER,
+    merge_exec_data,
+    merge_exec_files,
+    parse_jacoco_exec,
+    serialize_jacoco_exec,
+    write_jacoco_exec,
+)
+from py_jacoco.merger import merge_reports
+from py_jacoco.models import (
+    COUNTER_TYPES,
+    CheckResult,
+    CheckRule,
+    CheckViolation,
+    ClassCoverage,
+    Counter,
+    CounterType,
+    CoverageReport,
+    CoverageStatus,
+    ElementLevel,
+    ExecClassData,
+    ExecData,
+    FileAnalysisRecord,
+    FileRole,
+    LineCoverage,
+    MethodCoverage,
+    PackageCoverage,
+    ReachabilityLevel,
+    ReportMode,
+    SessionInfo,
+    SourceFileCoverage,
+    TestHarnessSignals,
+    ValueType,
+)
+from py_jacoco.parsers import parse_jacoco_csv, parse_jacoco_xml, parse_scoverage_xml
+from py_jacoco.serializers import to_enaible_json, to_jacoco_csv
+
+__all__ = [
+    "COUNTER_TYPES",
+    "FORMAT_VERSION",
+    "MAGIC_NUMBER",
+    "BuildGraph",
+    "CheckResult",
+    "CheckRule",
+    "CheckViolation",
+    "ClassCoverage",
+    "Counter",
+    "CounterType",
+    "CoverageReport",
+    "CoverageStatus",
+    "ElementLevel",
+    "ExecClassData",
+    "ExecData",
+    "FileAnalysisRecord",
+    "FileRole",
+    "LineCoverage",
+    "MethodCoverage",
+    "ModuleInfo",
+    "PackageCoverage",
+    "ReachabilityLevel",
+    "ReportMode",
+    "SessionInfo",
+    "SourceFileCoverage",
+    "TestHarnessSignals",
+    "ValueType",
+    "__version__",
+    "analyze_repository",
+    "check_rules",
+    "discover_build_graph",
+    "discover_coverage_artifacts",
+    "merge_exec_data",
+    "merge_exec_files",
+    "merge_reports",
+    "parse_check_rule",
+    "parse_jacoco_csv",
+    "parse_jacoco_exec",
+    "parse_jacoco_xml",
+    "parse_scoverage_xml",
+    "serialize_jacoco_exec",
+    "to_enaible_json",
+    "to_jacoco_csv",
+    "write_jacoco_exec",
+]
