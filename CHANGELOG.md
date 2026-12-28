@@ -5,6 +5,16 @@ All notable changes to `py-jacoco` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-28
+
+### Security
+- Hardened `py_jacoco.xml_safety.parse_xml_safe()` with strict expat DTD/entity callback blockers (`StartDoctypeDeclHandler`, `EntityDeclHandler`, `UnparsedEntityDeclHandler`, `ExternalEntityRefHandler`) and full UTF-16/UTF-32 (LE/BE, BOM and BOM-less) decoding so multi-byte XML payloads can never bypass DTD/ENTITY validation across `bytes`, `str`, and `Path` inputs.
+- Hardened `discover_coverage_artifacts()` and `analyze_repository()` to skip symlinked files and directories and enforce realpath containment within `repo_root`.
+
+### Fixed
+- Normalized Windows backslash separators (`\`) in `parse_scoverage_xml()` `filename` attributes using `PurePosixPath` so Windows-generated Scoverage XML produces clean basenames on POSIX hosts.
+- Rejected missing or non-positive (`nr <= 0`) `<line>` records and clamped negative `mi`/`ci`/`mb`/`cb` and `<counter>` values to `0` in `parse_jacoco_xml()` and `parse_jacoco_csv()`.
+
 ## [0.1.1] - 2026-12-28
 
 ### Fixed

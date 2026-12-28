@@ -250,3 +250,25 @@ def test_cli_subcommands(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     an_out = json.loads(capsys.readouterr().out)
     assert an_out["mode"] == "static_reachability"
     assert an_out["summary"]["production_files"] == 1
+
+
+def test_discover_coverage_artifacts_skips_symlinks(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    outside = tmp_path / "outside"
+    real_xml = _write(
+        repo / "target/site/jacoco/jacoco.xml",
+        '<report name="real"><counter type="LINE" missed="0" covered="1"/></report>',
+    )
+    outside_xml = _write(
+        outside / "secret/jacoco.xml",
+        '<report name="outside"><counter type="LINE" missed="0" covered="99"/></report>',
+    )
+    sym_file = repo / "mod-a/target/site/jacoco/jacoco.xml"
+    sym_file.parent.mkdir(parents=True, exist_ok=True)
+    sym_file.symlink_to(outside_xml)
+
+    sym_dir = repo / "mod-b"
+    sym_dir.symlink_to(outside)
+
+    discovered = py_jacoco.discover_coverage_artifacts(repo)
+    assert discovered == [real_xml.resolve()]

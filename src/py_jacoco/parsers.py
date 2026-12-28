@@ -6,7 +6,7 @@ import csv
 import io
 import xml.etree.ElementTree as ET
 from collections import defaultdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from py_jacoco.models import (
     COUNTER_TYPES,
@@ -43,10 +43,23 @@ _JACOCO_CSV_REQUIRED_COLUMNS: tuple[str, ...] = (
 )
 
 
+def _read_xml_source(source: Path | str | bytes) -> tuple[str | bytes, str | None]:
+    """Return ``(raw_or_str_xml, artifact_path_or_none)`` preserving raw bytes for UTF-16/UTF-32 detection."""
+    if isinstance(source, bytes):
+        return source, None
+    if isinstance(source, Path):
+        return source.read_bytes(), str(source)
+    stripped = source.lstrip("\ufeff \t\r\n")
+    if stripped.startswith("<"):
+        return source, None
+    path = Path(source)
+    return path.read_bytes(), str(path)
+
+
 def _read_text_source(source: Path | str | bytes, *, xml_hint: bool = False) -> tuple[str, str | None]:
     """Return ``(content, artifact_path_or_none)`` from a Path, file path string, or inline payload."""
     if isinstance(source, bytes):
-        return source.decode("utf-8", errors="replace"), None
+        return source.decode("utf-8-sig", errors="replace"), None
     if isinstance(source, Path):
         return source.read_text(encoding="utf-8-sig"), str(source)
     stripped = source.lstrip()
@@ -64,6 +77,11 @@ def _parse_int(value: str | None, default: int = 0) -> int:
     return int(value)
 
 
+def _parse_non_negative_int(value: str | None, default: int = 0) -> int:
+    parsed = _parse_int(value, default)
+    return max(0, parsed)
+
+
 def _extract_counters(element: ET.Element) -> dict[CounterType, Counter]:
     counters = empty_counters()
     for child in element:
@@ -73,8 +91,8 @@ def _extract_counters(element: ET.Element) -> dict[CounterType, Counter]:
         if raw_type not in _VALID_COUNTER_TYPES:
             continue
         ct: CounterType = raw_type  # type: ignore[assignment]
-        missed = _parse_int(child.attrib.get("missed"))
-        covered = _parse_int(child.attrib.get("covered"))
+        missed = _parse_non_negative_int(child.attrib.get("missed"))
+        covered = _parse_non_negative_int(child.attrib.get("covered"))
         counters[ct] = Counter(type=ct, missed=missed, covered=covered)
     return counters
 
@@ -98,7 +116,8 @@ def _parse_package_element(pkg_el: ET.Element) -> PackageCoverage:
                 if local_tag(m_el.tag) != "method":
                     continue
                 line_attr = m_el.attrib.get("line")
-                m_line = int(line_attr) if line_attr is not None and line_attr != "" else None
+                parsed_m_line = int(line_attr) if line_attr is not None and line_attr != "" else None
+                m_line = parsed_m_line if parsed_m_line is not None and parsed_m_line > 0 else None
                 methods.append(
                     MethodCoverage(
                         name=m_el.attrib.get("name", ""),
@@ -126,13 +145,19 @@ def _parse_package_element(pkg_el: ET.Element) -> PackageCoverage:
             for l_el in child:
                 if local_tag(l_el.tag) != "line":
                     continue
+                nr_attr = l_el.attrib.get("nr")
+                if nr_attr is None or nr_attr == "":
+                    continue
+                nr = _parse_int(nr_attr)
+                if nr <= 0:
+                    continue
                 lines.append(
                     LineCoverage(
-                        nr=_parse_int(l_el.attrib.get("nr")),
-                        mi=_parse_int(l_el.attrib.get("mi")),
-                        ci=_parse_int(l_el.attrib.get("ci")),
-                        mb=_parse_int(l_el.attrib.get("mb")),
-                        cb=_parse_int(l_el.attrib.get("cb")),
+                        nr=nr,
+                        mi=_parse_non_negative_int(l_el.attrib.get("mi")),
+                        ci=_parse_non_negative_int(l_el.attrib.get("ci")),
+                        mb=_parse_non_negative_int(l_el.attrib.get("mb")),
+                        cb=_parse_non_negative_int(l_el.attrib.get("cb")),
                     )
                 )
             sf_counters = _extract_counters(child)
@@ -169,7 +194,7 @@ def _collect_packages_from_node(node: ET.Element, out: list[PackageCoverage]) ->
 
 def parse_jacoco_xml(source: Path | str | bytes) -> CoverageReport:
     """Parse a JaCoCo XML report (``jacoco.xml`` / ``jacocoTestReport.xml``)."""
-    content, artifact = _read_text_source(source, xml_hint=True)
+    content, artifact = _read_xml_source(source)
     root = parse_xml_safe(content, allow_jacoco_dtd=True)
     if local_tag(root.tag) != "report":
         raise ValueError(f"Expected <report> root element in JaCoCo XML, got <{root.tag}>")
@@ -234,16 +259,16 @@ def parse_jacoco_csv(source: Path | str) -> CoverageReport:
         cls_internal_simple = cls_simple.replace(".", "$")
         cls_full = f"{pkg_internal}/{cls_internal_simple}" if pkg_internal else cls_internal_simple
 
-        inst_m = _parse_int(row.get("INSTRUCTION_MISSED"))
-        inst_c = _parse_int(row.get("INSTRUCTION_COVERED"))
-        br_m = _parse_int(row.get("BRANCH_MISSED"))
-        br_c = _parse_int(row.get("BRANCH_COVERED"))
-        line_m = _parse_int(row.get("LINE_MISSED"))
-        line_c = _parse_int(row.get("LINE_COVERED"))
-        comp_m = _parse_int(row.get("COMPLEXITY_MISSED"))
-        comp_c = _parse_int(row.get("COMPLEXITY_COVERED"))
-        meth_m = _parse_int(row.get("METHOD_MISSED"))
-        meth_c = _parse_int(row.get("METHOD_COVERED"))
+        inst_m = _parse_non_negative_int(row.get("INSTRUCTION_MISSED"))
+        inst_c = _parse_non_negative_int(row.get("INSTRUCTION_COVERED"))
+        br_m = _parse_non_negative_int(row.get("BRANCH_MISSED"))
+        br_c = _parse_non_negative_int(row.get("BRANCH_COVERED"))
+        line_m = _parse_non_negative_int(row.get("LINE_MISSED"))
+        line_c = _parse_non_negative_int(row.get("LINE_COVERED"))
+        comp_m = _parse_non_negative_int(row.get("COMPLEXITY_MISSED"))
+        comp_c = _parse_non_negative_int(row.get("COMPLEXITY_COVERED"))
+        meth_m = _parse_non_negative_int(row.get("METHOD_MISSED"))
+        meth_c = _parse_non_negative_int(row.get("METHOD_COVERED"))
         cls_covered = 1 if (meth_c > 0 or inst_c > 0 or line_c > 0) else 0
         cls_missed = 1 - cls_covered
 
@@ -283,7 +308,7 @@ def parse_jacoco_csv(source: Path | str) -> CoverageReport:
 
 def parse_scoverage_xml(source: Path | str | bytes) -> CoverageReport:
     """Parse a Scoverage XML report (``scoverage.xml``) into a ``CoverageReport``."""
-    content, artifact = _read_text_source(source, xml_hint=True)
+    content, artifact = _read_xml_source(source)
     root = parse_xml_safe(content, allow_jacoco_dtd=False)
     if local_tag(root.tag) != "scoverage":
         raise ValueError(f"Expected <scoverage> root element in Scoverage XML, got <{root.tag}>")
@@ -322,7 +347,12 @@ def parse_scoverage_xml(source: Path | str | bytes) -> CoverageReport:
                     cls_dotted = cls_el.attrib.get("name", "")
                     cls_internal = cls_dotted.replace(".", "/")
                     filename_raw = cls_el.attrib.get("filename", "")
-                    sf_name = Path(filename_raw).name if filename_raw else f"{cls_internal.rsplit('/', 1)[-1]}.scala"
+                    normalized_filename = filename_raw.replace("\\", "/")
+                    sf_name = (
+                        PurePosixPath(normalized_filename).name
+                        if normalized_filename
+                        else f"{cls_internal.rsplit('/', 1)[-1]}.scala"
+                    )
 
                     methods: list[MethodCoverage] = []
                     cls_line_hits: dict[int, list[tuple[bool, bool]]] = defaultdict(list)

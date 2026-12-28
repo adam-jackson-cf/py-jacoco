@@ -228,6 +228,108 @@ def test_xml_entity_and_xxe_safety() -> None:
         assert rep.line_counter.missed == 1
 
 
+def test_xml_utf16_and_utf32_safety_and_benign_parsing(tmp_path: Path) -> None:
+    malicious_xml = (
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<!DOCTYPE report [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+        '<report name="&xxe;"/>'
+    )
+    malicious_system = (
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<!DOCTYPE report SYSTEM "file:///etc/passwd">'
+        '<report name="bad"/>'
+    )
+    encodings = ("utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be")
+    for payload_str in (malicious_xml, malicious_system):
+        for enc in encodings:
+            raw = payload_str.encode(enc)
+            with pytest.raises(ValueError, match="forbidden"):
+                py_jacoco.parse_jacoco_xml(raw)
+            f = tmp_path / f"bad_{enc}.xml"
+            f.write_bytes(raw)
+            with pytest.raises(ValueError, match="forbidden"):
+                py_jacoco.parse_jacoco_xml(f)
+
+    # Benign UTF-16LE/BE with BOM and valid JaCoCo DOCTYPE parses cleanly via bytes and Path
+    benign_xml = (
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
+        "<!DOCTYPE report PUBLIC '-//JACOCO//DTD Report 1.1//EN' 'report.dtd'>\n"
+        '<report name="utf16-ok"><counter type="LINE" missed="1" covered="4"/></report>'
+    )
+    for enc in ("utf-16", "utf-16-le", "utf-16-be"):
+        raw = benign_xml.encode(enc)
+        rep_bytes = py_jacoco.parse_jacoco_xml(raw)
+        assert rep_bytes.name == "utf16-ok"
+        assert rep_bytes.line_counter.covered == 4
+        assert rep_bytes.line_counter.missed == 1
+
+        xml_file = tmp_path / f"ok_{enc}.xml"
+        xml_file.write_bytes(raw)
+        rep_path = py_jacoco.parse_jacoco_xml(xml_file)
+        assert rep_path.line_counter.covered == 4
+
+
+def test_scoverage_windows_backslash_filenames() -> None:
+    scov_win = """<?xml version="1.0" encoding="UTF-8"?>
+    <scoverage statement-count="2" statements-invoked="1" version="1.0">
+      <packages>
+        <package name="com.ex">
+          <classes>
+            <class name="com.ex.Foo" filename="src\\main\\scala\\com\\ex\\Foo.scala">
+              <methods>
+                <method name="com.ex/Foo/bar">
+                  <statements>
+                    <statement line="10" branch="false" invocation-count="1" ignored="false"/>
+                    <statement line="11" branch="false" invocation-count="0" ignored="false"/>
+                  </statements>
+                </method>
+              </methods>
+            </class>
+          </classes>
+        </package>
+      </packages>
+    </scoverage>
+    """
+    rep = py_jacoco.parse_scoverage_xml(scov_win)
+    assert len(rep.packages) == 1
+    assert rep.packages[0].classes[0].sourcefilename == "Foo.scala"
+    assert rep.packages[0].sourcefiles[0].name == "Foo.scala"
+    assert rep.line_counter.covered == 1
+    assert rep.line_counter.missed == 1
+
+
+def test_jacoco_xml_strict_positive_lines_and_non_negative_counters() -> None:
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <report name="bounds">
+      <package name="com/example">
+        <class name="com/example/Bounds" sourcefilename="Bounds.java">
+          <method name="m" desc="()V" line="-5">
+            <counter type="LINE" missed="-3" covered="2"/>
+          </method>
+          <counter type="LINE" missed="-2" covered="2"/>
+        </class>
+        <sourcefile name="Bounds.java">
+          <line/>
+          <line nr="0" mi="0" ci="4" mb="0" cb="0"/>
+          <line nr="-10" mi="1" ci="2" mb="0" cb="0"/>
+          <line nr="12" mi="-3" ci="-5" mb="-1" cb="-2"/>
+          <line nr="15" mi="0" ci="7" mb="1" cb="3"/>
+          <counter type="LINE" missed="-1" covered="2"/>
+        </sourcefile>
+      </package>
+      <counter type="LINE" missed="-1" covered="2"/>
+    </report>
+    """
+    rep = py_jacoco.parse_jacoco_xml(xml)
+    sf = rep.packages[0].sourcefiles[0]
+    assert [lr.nr for lr in sf.lines] == [12, 15]
+    assert sf.lines[0] == py_jacoco.LineCoverage(nr=12, mi=0, ci=0, mb=0, cb=0)
+    assert sf.lines[1] == py_jacoco.LineCoverage(nr=15, mi=0, ci=7, mb=1, cb=3)
+    assert rep.packages[0].classes[0].methods[0].line is None
+    assert rep.line_counter.missed == 0
+    assert rep.line_counter.covered == 2
+
+
 def test_grouped_aggregate_jacoco_xml() -> None:
     agg_xml = """<?xml version="1.0" encoding="UTF-8"?>
     <!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">

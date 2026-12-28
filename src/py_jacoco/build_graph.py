@@ -53,8 +53,8 @@ def _parse_pom_modules(
     visited.add(resolved)
 
     try:
-        text = resolved.read_text(encoding="utf-8", errors="replace")
-        root = parse_xml_safe(text, allow_jacoco_dtd=False)
+        raw = resolved.read_bytes()
+        root = parse_xml_safe(raw, allow_jacoco_dtd=False)
     except (OSError, ValueError):
         return
 

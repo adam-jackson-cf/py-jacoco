@@ -29,6 +29,7 @@ from py_jacoco.models import (
 )
 from py_jacoco.parsers import parse_jacoco_csv, parse_jacoco_xml, parse_scoverage_xml
 from py_jacoco.reachability import compute_jvm_reachability
+from py_jacoco.xml_safety import decode_xml_bytes
 
 _PRUNE_DIRS: frozenset[str] = frozenset({
     ".git",
@@ -97,16 +98,26 @@ def discover_coverage_artifacts(repo_root: Path) -> list[Path]:
     csv_paths: list[Path] = []
     scoverage_paths: list[Path] = []
 
-    for dirpath, dirnames, filenames in os.walk(resolved_root):
+    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
+        dir_p = Path(dirpath)
         dirnames[:] = sorted(
             d for d in dirnames
-            if d not in _PRUNE_DIRS and not (d in {"classes", "test-classes", "generated-sources"} and Path(dirpath).name in {"target", "build"})
+            if d not in _PRUNE_DIRS
+            and not (dir_p / d).is_symlink()
+            and not (d in {"classes", "test-classes", "generated-sources"} and dir_p.name in {"target", "build"})
         )
-        dir_p = Path(dirpath)
         for fname in sorted(filenames):
             if not fname.endswith((".xml", ".csv")):
                 continue
             full = dir_p / fname
+            if full.is_symlink():
+                continue
+            try:
+                real_full = full.resolve(strict=True)
+            except OSError:
+                continue
+            if not real_full.is_file() or not real_full.is_relative_to(resolved_root):
+                continue
             try:
                 rel = full.relative_to(resolved_root).as_posix()
             except ValueError:
@@ -135,8 +146,11 @@ def _parse_any_artifact(path: Path) -> CoverageReport:
         return parse_jacoco_csv(path)
     if name_l == "scoverage.xml":
         return parse_scoverage_xml(path)
-    # Inspect XML root safely
-    head = _read_bounded(path)[:512]
+    # Inspect XML root safely (supporting UTF-8 and UTF-16/UTF-32 BOM)
+    try:
+        head = decode_xml_bytes(path.read_bytes()[:1024])
+    except (OSError, ValueError):
+        head = _read_bounded(path)[:512]
     if "<scoverage" in head:
         return parse_scoverage_xml(path)
     return parse_jacoco_xml(path)
@@ -254,14 +268,18 @@ def analyze_repository(
     jvm_rel_paths: list[str] = []
     all_signal_paths: list[str] = []
 
-    for dirpath, dirnames, filenames in os.walk(resolved_root):
+    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
+        dir_p = Path(dirpath)
         dirnames[:] = sorted(
             d for d in dirnames
-            if d not in _PRUNE_DIRS and d not in {"target", "build"}
+            if d not in _PRUNE_DIRS
+            and d not in {"target", "build"}
+            and not (dir_p / d).is_symlink()
         )
-        dir_p = Path(dirpath)
         for fname in sorted(filenames):
             full = dir_p / fname
+            if full.is_symlink():
+                continue
             try:
                 rel = full.relative_to(resolved_root).as_posix()
             except ValueError:
