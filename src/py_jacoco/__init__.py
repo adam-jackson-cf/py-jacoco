@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 from py_jacoco.analyzer import analyze_repository, discover_coverage_artifacts
 from py_jacoco.build_graph import BuildGraph, ModuleInfo, discover_build_graph
@@ -51,10 +51,17 @@ from py_jacoco.reachability import (
     compute_jvm_reachability,
     parse_jvm_imports,
 )
+from py_jacoco.runner import (
+    DEFAULT_COLLECTION_TIMEOUT_SECONDS,
+    CollectionResult,
+    collect_coverage,
+    detect_coverage_command,
+)
 from py_jacoco.serializers import to_enaible_json, to_jacoco_csv
 
 __all__ = [
     "COUNTER_TYPES",
+    "DEFAULT_COLLECTION_TIMEOUT_SECONDS",
     "FORMAT_VERSION",
     "MAGIC_NUMBER",
     "BuildGraph",
@@ -62,6 +69,7 @@ __all__ = [
     "CheckRule",
     "CheckViolation",
     "ClassCoverage",
+    "CollectionResult",
     "Counter",
     "CounterType",
     "CoverageReport",
@@ -87,7 +95,9 @@ __all__ = [
     "__version__",
     "analyze_repository",
     "check_rules",
+    "collect_coverage",
     "compute_jvm_reachability",
+    "detect_coverage_command",
     "discover_build_graph",
     "discover_coverage_artifacts",
     "merge_exec_data",

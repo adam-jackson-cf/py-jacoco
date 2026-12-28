@@ -29,6 +29,7 @@ from py_jacoco.models import (
 )
 from py_jacoco.parsers import parse_jacoco_csv, parse_jacoco_xml, parse_scoverage_xml
 from py_jacoco.reachability import compute_jvm_reachability
+from py_jacoco.runner import DEFAULT_COLLECTION_TIMEOUT_SECONDS, collect_coverage
 from py_jacoco.xml_safety import decode_xml_bytes
 
 _PRUNE_DIRS: frozenset[str] = frozenset({
@@ -249,12 +250,17 @@ def analyze_repository(
     repo_root: Path | str,
     *,
     artifacts: Sequence[Path | str] | None = None,
+    run_tests: bool = False,
+    timeout_seconds: int = DEFAULT_COLLECTION_TIMEOUT_SECONDS,
 ) -> CoverageReport:
-    """Analyze a Java/Kotlin/Scala repository combining runtime JaCoCo/Scoverage artifacts
+    """Analyze a Java/Kotlin/Scala/Groovy repository combining runtime JaCoCo/Scoverage artifacts
     (when present) with multi-module JVM build graph and static reachability analysis.
 
     Enforces strict epistemic separation:
     - Measured runtime percentages are reported ONLY when real coverage artifacts exist.
+    - When ``run_tests=True`` (opt-in; default ``False``) and no fresh JaCoCo/Scoverage artifact
+      exists, invokes the detected Maven, Gradle, or sbt coverage command bounded by
+      ``timeout_seconds`` and fails closed with structured warnings on any error or missing tool.
     - Files not covered by a runtime artifact remain ``status="unmeasured"`` with
       ``coverage_pct=None`` (never fabricated).
     """
@@ -262,7 +268,7 @@ def analyze_repository(
     if not resolved_root.is_dir():
         raise FileNotFoundError(f"Repository directory does not exist: {resolved_root}")
 
-    _ = discover_build_graph(resolved_root)
+    build_graph = discover_build_graph(resolved_root)
 
     # 1. Walk repository once to collect JVM sources and auxiliary harness files
     jvm_rel_paths: list[str] = []
@@ -348,15 +354,24 @@ def analyze_repository(
         has_blackbox_harness=has_blackbox,
     )
 
-    # 5. Discover / load runtime coverage artifacts (if any)
+    # 5. Discover / optionally collect / load runtime coverage artifacts
+    warnings: list[str] = []
     artifact_paths: list[Path]
     if artifacts is not None:
         artifact_paths = [Path(a).resolve() for a in artifacts]
+    elif run_tests:
+        collection = collect_coverage(
+            resolved_root,
+            timeout_seconds=timeout_seconds,
+            source_rel_paths=jvm_rel_paths,
+            build_graph=build_graph,
+        )
+        warnings.extend(collection.warnings)
+        artifact_paths = list(collection.artifacts)
     else:
         artifact_paths = discover_coverage_artifacts(resolved_root)
 
     parsed_reports: list[CoverageReport] = []
-    warnings: list[str] = []
     for art_path in artifact_paths:
         try:
             parsed_reports.append(_parse_any_artifact(art_path))

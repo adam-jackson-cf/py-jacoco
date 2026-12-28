@@ -134,6 +134,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_analyze = sub.add_parser("analyze", help="Analyze a JVM repository (runtime + static reachability)")
     p_analyze.add_argument("repo_root", type=Path, nargs="?", default=Path("."), help="Repository path")
     p_analyze.add_argument("--artifact", action="append", type=Path, default=None, help="Explicit artifact path(s)")
+    p_analyze.add_argument(
+        "--run-tests",
+        action="store_true",
+        default=False,
+        help="Opt-in: run Maven/Gradle/sbt coverage when no fresh report exists",
+    )
+    p_analyze.add_argument(
+        "--timeout",
+        type=int,
+        default=300,
+        help="Timeout in seconds for --run-tests (default: 300)",
+    )
     p_analyze.add_argument("--format", choices=("text", "json", "csv"), default="text")
     p_analyze.add_argument("--enaible-json", action="store_true", help="Alias for --format json")
 
@@ -229,7 +241,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if result.passed else 1
 
         if args.command == "analyze":
-            report = analyze_repository(args.repo_root, artifacts=args.artifact)
+            report = analyze_repository(
+                args.repo_root,
+                artifacts=args.artifact,
+                run_tests=bool(args.run_tests),
+                timeout_seconds=int(args.timeout),
+            )
             fmt = "json" if args.enaible_json else args.format
             if fmt == "json":
                 print(json.dumps(to_enaible_json(report), indent=2))

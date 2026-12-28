@@ -5,6 +5,12 @@ All notable changes to `py-jacoco` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-28
+
+### Added
+- Opt-in runtime coverage collection runner (`py_jacoco.collect_coverage`, `py_jacoco.detect_coverage_command`, `py_jacoco.CollectionResult`) and `analyze_repository(..., run_tests=False, timeout_seconds=300)` + `py-jacoco analyze --run-tests --timeout`.
+- Auto-detects Maven (`./mvnw` / `mvn -B test jacoco:report`), Gradle (`./gradlew` / `gradle test jacocoTestReport --no-daemon`), and sbt (`sbt --batch coverage test coverageReport`), skips running when fresh JaCoCo/Scoverage artifacts already exist, rejects symlinked wrappers, and fails closed with structured warnings (never fabricating percentages) when tools are absent, fail, or time out.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added
