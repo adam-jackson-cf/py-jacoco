@@ -144,30 +144,88 @@ def test_modified_utf8_roundtrip() -> None:
 
 
 def test_xml_entity_and_xxe_safety() -> None:
-    xxe_payload = (
-        '<?xml version="1.0"?>'
-        '<!DOCTYPE report [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]>'
-        '<report name="&lol2;"/>'
-    )
-    with pytest.raises(ValueError, match="forbidden"):
-        py_jacoco.parse_jacoco_xml(xxe_payload)
+    malicious_payloads = [
+        # 1. Billion laughs / <!ENTITY declaration
+        (
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE report [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]>'
+            '<report name="&lol2;"/>'
+        ),
+        # 2. Internal DTD subset with element declaration on benign PUBLIC header
+        (
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd" [<!ELEMENT report ANY>]>'
+            '<report name="bad"/>'
+        ),
+        # 3. Empty internal DTD subset ([]) on benign PUBLIC header
+        (
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd" []>'
+            '<report name="bad"/>'
+        ),
+        # 4. External SYSTEM DTD
+        (
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE report SYSTEM "file:///etc/passwd">'
+            '<report name="bad"/>'
+        ),
+        # 5. Mismatched quotes in PUBLIC ID or DTD URI
+        (
+            '<?xml version="1.0"?>'
+            """<!DOCTYPE report PUBLIC '-//JACOCO//DTD Report 1.1//EN" "report.dtd">"""
+            '<report name="bad"/>'
+        ),
+        (
+            '<?xml version="1.0"?>'
+            """<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" 'report.dtd">"""
+            '<report name="bad"/>'
+        ),
+        # 6. Unrecognized PUBLIC ID
+        (
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE report PUBLIC "-//EVIL//DTD Report 1.1//EN" "report.dtd">'
+            '<report name="bad"/>'
+        ),
+        # 7. External / non-report.dtd URI
+        (
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "file:///etc/passwd">'
+            '<report name="bad"/>'
+        ),
+        (
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "https://evil.example/report.dtd">'
+            '<report name="bad"/>'
+        ),
+        # 8. Multiple <!DOCTYPE declarations (even two benign JaCoCo headers)
+        (
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">'
+            '<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">'
+            '<report name="bad"/>'
+        ),
+    ]
+    for payload in malicious_payloads:
+        with pytest.raises(ValueError, match="forbidden"):
+            py_jacoco.parse_jacoco_xml(payload)
 
-    system_dtd = (
-        '<?xml version="1.0"?>'
-        '<!DOCTYPE report SYSTEM "file:///etc/passwd">'
-        '<report name="bad"/>'
-    )
-    with pytest.raises(ValueError, match="forbidden"):
-        py_jacoco.parse_jacoco_xml(system_dtd)
-
-    # Standard JaCoCo PUBLIC DTD is permitted safely
-    valid = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">'
-        '<report name="ok"><counter type="LINE" missed="1" covered="3"/></report>'
-    )
-    rep = py_jacoco.parse_jacoco_xml(valid)
-    assert rep.line_counter.covered == 3
+    # Valid JaCoCo PUBLIC DTDs: double/single/mixed quotes, single-space and multiline
+    valid_doctypes = [
+        '<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">',
+        "<!DOCTYPE report PUBLIC '-//JACOCO//DTD Report 1.1//EN' 'report.dtd'>",
+        '<!DOCTYPE report\n  PUBLIC\n  "-//JACOCO//DTD Report 1.1//EN"\n  "report.dtd">',
+        "<!DOCTYPE report\n  PUBLIC\n  '-//JACOCO//DTD Report 1.1//EN'\n  'report.dtd'>",
+        """<!DOCTYPE report\n\tPUBLIC\n\t'-//JACOCO//DTD Report 1.0//EN'\n\t"report.dtd"\n>""",
+    ]
+    for doctype in valid_doctypes:
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            f"{doctype}\n"
+            '<report name="ok"><counter type="LINE" missed="1" covered="3"/></report>'
+        )
+        rep = py_jacoco.parse_jacoco_xml(xml)
+        assert rep.line_counter.covered == 3
+        assert rep.line_counter.missed == 1
 
 
 def test_grouped_aggregate_jacoco_xml() -> None:
