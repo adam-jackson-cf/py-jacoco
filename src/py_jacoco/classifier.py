@@ -7,16 +7,20 @@ from pathlib import Path, PurePosixPath
 
 from py_jacoco.models import FileRole, TestHarnessSignals
 
-JVM_SOURCE_EXTENSIONS: frozenset[str] = frozenset({".java", ".kt", ".kts", ".scala"})
+JVM_SOURCE_EXTENSIONS: frozenset[str] = frozenset({".java", ".kt", ".kts", ".scala", ".sc", ".groovy"})
 
-# Anchor on ANY src/<scope>/{java,kotlin,scala,java\d+}/ segment across multi-module repos
-_SRC_MAIN_RE = re.compile(r"^(?:(?P<module>.+?)/)?src/main/(?P<langdir>java\d*|kotlin|scala)/(?P<subpath>.+)$")
-_SRC_TEST_RE = re.compile(r"^(?:(?P<module>.+?)/)?src/(?P<scope>test|it|integrationTest|functionalTest|androidTest)/(?P<langdir>java\d*|kotlin|scala)/(?P<subpath>.+)$")
+# Anchor on ANY src/<scope>/{java,kotlin,scala,groovy,java\d+}/ segment across multi-module repos
+_SRC_MAIN_RE = re.compile(
+    r"^(?:(?P<module>.+?)/)?src/main/(?P<langdir>java\d*|kotlin|scala|groovy)/(?P<subpath>.+)$"
+)
+_SRC_TEST_RE = re.compile(
+    r"^(?:(?P<module>.+?)/)?src/(?P<scope>test|it|integrationTest|functionalTest|androidTest)/(?P<langdir>java\d*|kotlin|scala|groovy)/(?P<subpath>.+)$"
+)
 _SRC_TEST_FIXTURES_RE = re.compile(
-    r"^(?:(?P<module>.+?)/)?src/testFixtures/(?:(?P<langdir>java\d*|kotlin|scala)/)?(?P<subpath>.+)$"
+    r"^(?:(?P<module>.+?)/)?src/testFixtures/(?:(?P<langdir>java\d*|kotlin|scala|groovy)/)?(?P<subpath>.+)$"
 )
 _SRC_JMH_RE = re.compile(
-    r"^(?:(?P<module>.+?)/)?src/(?:jmh|benchmark|benchmarks|perf)/(?P<langdir>java\d*|kotlin|scala)/(?P<subpath>.+)$"
+    r"^(?:(?P<module>.+?)/)?src/(?:jmh|benchmark|benchmarks|perf)/(?P<langdir>java\d*|kotlin|scala|groovy)/(?P<subpath>.+)$"
 )
 
 # Module-level (BEFORE src/main/) test-framework / benchmark / docs directory names.
@@ -76,6 +80,7 @@ _EXECUTABLE_TEST_RE = re.compile(
     | \bextends\s+(?:[A-Za-z0-9_$.]*TestCase|Specification|AnyFunSuite|FunSuite|AnyFlatSpec|FlatSpec|AnyWordSpec|WordSpec|AnyFreeSpec|FreeSpec|AnyFeatureSpec|AnyPropSpec|FunSpec|StringSpec|BehaviorSpec|DescribeSpec|ShouldSpec|Abstract[A-Za-z0-9_]*Test|Base[A-Za-z0-9_]*Test)\b
     | \bvoid\s+test[A-Z0-9_][A-Za-z0-9_]*\s*\(
     | \b(?:test|it|should|scenario|feature)\s*\(\s*"
+    | \bdef\s+["'][^"']+["']\s*\(
     | \bfun\s+(?:`[^`]+`|test[A-Z0-9_][A-Za-z0-9_]*)\s*\(
     | \bfuzzerTestOneInput\s*\(
     """,
@@ -103,8 +108,10 @@ def language_for_path(rel_path: str) -> str:
         return "java"
     if suffix in {".kt", ".kts"}:
         return "kotlin"
-    if suffix == ".scala":
+    if suffix in {".scala", ".sc"}:
         return "scala"
+    if suffix == ".groovy":
+        return "groovy"
     return "jvm"
 
 
@@ -222,7 +229,21 @@ def classify_jvm_file(
 
     if filename in {"package-info.java", "module-info.java"}:
         return ("non_executable", module, pkg, "jvm_descriptor_file")
-    if filename.endswith(("Test.java", "Tests.java", "IT.java", "Test.kt", "Tests.kt", "Spec.scala", "Suite.scala")):
+    if filename.endswith(
+        (
+            "Test.java",
+            "Tests.java",
+            "IT.java",
+            "Test.kt",
+            "Tests.kt",
+            "Spec.scala",
+            "Suite.scala",
+            "Spec.groovy",
+            "Test.groovy",
+            "Tests.groovy",
+            "IT.groovy",
+        )
+    ):
         if _is_executable_test(filename, content_prefix):
             return ("test", module, pkg, "filename_test_executable")
         return ("test_helper", module, pkg, "filename_test_helper")

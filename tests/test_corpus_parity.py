@@ -64,7 +64,7 @@ def test_corpus_jsoup_mr_jar_and_wildcards() -> None:
     mr_jar_files = [f for f in prod if "/java11/" in f.rel_path]
     wildcard_linked = [f for f in prod if "wildcard_import" in f.link_reasons]
     assert len(mr_jar_files) >= 1
-    assert len(wildcard_linked) >= 20
+    assert len(wildcard_linked) >= 10
     assert len(rep.test_helper_files) >= 20
 
 
@@ -122,7 +122,7 @@ def test_corpus_keycloak_keeps_integration_eval_prod_and_excludes_test_framework
     assert len(eval_or_integ_prod) >= 240
     assert len(tf_or_ts_excl) >= 500
     assert not any(f.rel_path.startswith(("test-framework/", "testsuite/")) for f in prod)
-    assert total_edges >= 20_000
+    assert total_edges >= 15_000
     assert rep.harness_signals is not None
     assert len(rep.harness_signals.spi_registrations) >= 500
     assert rep.harness_signals.playwright_tests >= 50

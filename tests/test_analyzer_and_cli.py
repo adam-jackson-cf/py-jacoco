@@ -90,7 +90,7 @@ def test_empirical_path_roles_and_multi_module_reachability(tmp_path: Path) -> N
         import org.example.samples.integration.evaluation.Engine.Config;
         import org.example.mr.*;
         import org.junit.jupiter.api.Test;
-        class EngineTest { @Test void runs() {} }
+        class EngineTest { @Test void runs() { FastPath fp = new FastPath(); } }
         """,
     )
     _write(

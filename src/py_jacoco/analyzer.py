@@ -214,7 +214,7 @@ def _resolve_sourcefiles_to_repo(
                 top_cls = cls.simple_name.split("$", 1)[0]
                 cls_by_stem[top_cls].append(cls.counters)
             for stem, cmaps in cls_by_stem.items():
-                for ext in (".java", ".kt", ".scala"):
+                for ext in (".java", ".kt", ".scala", ".groovy"):
                     cands = by_pkg_and_name.get((pkg_cov.name, f"{stem}{ext}"), [])
                     if cands:
                         merged_c = sum_counters(cmaps)

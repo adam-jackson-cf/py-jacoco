@@ -5,6 +5,17 @@ All notable changes to `py-jacoco` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- Zero-dependency pure-Python JVM comment and string-literal stripper (`py_jacoco.strip_jvm_comments_and_strings`) supporting Java, Kotlin, Scala, and Groovy (line comments, non-nested and nested Kotlin/Scala block comments, backtick identifiers, Java text blocks, Groovy single/triple-single strings, and Kotlin/Scala/Groovy interpolated string expressions).
+- Groovy (`.groovy`) and Scala script (`.sc`) support across source discovery, build graph, test classification (including Spock `Specification` tests), and static reachability.
+- Top-level public exports for `compute_jvm_reachability`, `parse_jvm_imports`, `strip_jvm_comments_and_strings`, `ParsedJvmImports`, `ReachabilityEdge`, and `ReachabilityResult` (including per-edge `ReachabilityResult.edges` and optional auto-derived `prod_packages`/`test_packages`).
+
+### Changed
+- `parse_jvm_imports()` and `compute_jvm_reachability()` now strip comments and string literals before matching imports, declared types, and symbol references, preventing commented-out code and string literals from creating false reachability links.
+- `compute_jvm_reachability()` now requires symbol-matched references (or normalized test-stem match) for same-package and wildcard-import links by default (`require_symbol_match=True`), eliminating false links to unrelated sibling classes in the same package while supporting nested-type imports (`Outer.Inner` -> `Outer.java`), Kotlin `*Kt` top-level facades, and multiline Scala grouped imports.
+
 ## [0.1.3] - 2026-12-28
 
 ### Security

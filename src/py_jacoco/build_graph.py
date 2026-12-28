@@ -243,7 +243,7 @@ def _discover_standard_roots(mod_dir: Path, repo_root: Path, scope: str) -> list
         return roots
     for entry in sorted(base.iterdir()):
         if not (
-            entry.name in {"java", "kotlin", "scala"} or re.fullmatch(r"java\d+", entry.name)
+            entry.name in {"java", "kotlin", "scala", "groovy"} or re.fullmatch(r"java\d+", entry.name)
         ):
             continue
         resolved_entry = _resolve_contained_path(entry, repo_root, want_dir=True)
