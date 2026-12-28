@@ -5,6 +5,13 @@ All notable changes to `py-jacoco` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-28
+
+### Fixed
+- Removed silent 128 KiB source-file read truncation in `analyze_repository()`: JVM sources are now read in full by default (`max_source_read_bytes=None`), and if a caller configures `max_source_read_bytes`, oversized files emit an explicit truncation warning in `CoverageReport.warnings`.
+- Added explicit transitive reachability cutoff diagnostics to `compute_jvm_reachability()` and `analyze_repository()` (`max_transitive_depth: int | None = 2`, `transitive_depth_limit`, `transitive_depth_truncated`, `transitive_truncated_files`, and diagnostic `warnings` whenever deeper reachable production files are cut off by a finite depth cap).
+- Promoted content-identified JUnit, TestNG, Kotest, ScalaTest, Spock, SpringBoot, and Quarkus test files located outside `src/main/**` and `src/test/**` (e.g. `qa/checks/VerifyCalc.java`) to `role="test"` (`content_test_annotations`) in `classify_jvm_file()`, using comment/string-stripped scanning so commented-out `@Test` annotations never trigger false promotions.
+
 ## [0.2.1] - 2026-12-28
 
 ### Added

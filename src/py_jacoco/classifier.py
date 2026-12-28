@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path, PurePosixPath
 
+from py_jacoco.jvm_strip import strip_jvm_comments_and_strings
 from py_jacoco.models import FileRole, TestHarnessSignals
 
 JVM_SOURCE_EXTENSIONS: frozenset[str] = frozenset({".java", ".kt", ".kts", ".scala", ".sc", ".groovy"})
@@ -71,13 +72,27 @@ _GENERATED_SEGMENTS: frozenset[str] = frozenset({
 })
 
 # Executable test markers inside src/test/ files (separates real tests from POJO/mapper test helpers)
+_STRONG_TEST_MARKER_RE = re.compile(
+    r"""
+      @(?:org\.junit\.(?:jupiter\.api\.)?)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Theory|Property)\b
+    | @(?:org\.testng\.annotations\.)?Test\b
+    | @(?:SpringBootTest|WebMvcTest|DataJpaTest|JdbcTest|JsonTest|RestClientTest|QuarkusTest|QuarkusIntegrationTest|MicronautTest)\b
+    | @(?:RunWith|ExtendWith|Suite|SelectClasses|SelectPackages|ArquillianResource|Deployment)\b
+    | \bextends\s+(?:[A-Za-z0-9_$.]*TestCase|Specification|AnyFunSuite|FunSuite|AnyFlatSpec|FlatSpec|AnyWordSpec|WordSpec|AnyFreeSpec|FreeSpec|AnyFeatureSpec|AnyPropSpec|AnyFunSpec|FunSpec|StringSpec|BehaviorSpec|DescribeSpec|ShouldSpec|Abstract[A-Za-z0-9_]*Test|Base[A-Za-z0-9_]*Test)\b
+    | :\s*(?:FunSpec|StringSpec|BehaviorSpec|DescribeSpec|ShouldSpec|WordSpec|FreeSpec|FeatureSpec|ExpectSpec|AnnotationSpec)\s*\(
+    | \bfuzzerTestOneInput\s*\(
+    """,
+    re.VERBOSE,
+)
+
 _EXECUTABLE_TEST_RE = re.compile(
     r"""
       @(?:org\.junit\.(?:jupiter\.api\.)?)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Theory|Property)\b
     | @(?:org\.testng\.annotations\.)?Test\b
     | @(?:SpringBootTest|WebMvcTest|DataJpaTest|JdbcTest|JsonTest|RestClientTest|QuarkusTest|QuarkusIntegrationTest|MicronautTest)\b
     | @(?:RunWith|ExtendWith|Suite|SelectClasses|SelectPackages|ArquillianResource|Deployment)\b
-    | \bextends\s+(?:[A-Za-z0-9_$.]*TestCase|Specification|AnyFunSuite|FunSuite|AnyFlatSpec|FlatSpec|AnyWordSpec|WordSpec|AnyFreeSpec|FreeSpec|AnyFeatureSpec|AnyPropSpec|FunSpec|StringSpec|BehaviorSpec|DescribeSpec|ShouldSpec|Abstract[A-Za-z0-9_]*Test|Base[A-Za-z0-9_]*Test)\b
+    | \bextends\s+(?:[A-Za-z0-9_$.]*TestCase|Specification|AnyFunSuite|FunSuite|AnyFlatSpec|FlatSpec|AnyWordSpec|WordSpec|AnyFreeSpec|FreeSpec|AnyFeatureSpec|AnyPropSpec|AnyFunSpec|FunSpec|StringSpec|BehaviorSpec|DescribeSpec|ShouldSpec|Abstract[A-Za-z0-9_]*Test|Base[A-Za-z0-9_]*Test)\b
+    | :\s*(?:FunSpec|StringSpec|BehaviorSpec|DescribeSpec|ShouldSpec|WordSpec|FreeSpec|FeatureSpec|ExpectSpec|AnnotationSpec)\s*\(
     | \bvoid\s+test[A-Z0-9_][A-Za-z0-9_]*\s*\(
     | \b(?:test|it|should|scenario|feature)\s*\(\s*"
     | \bdef\s+["'][^"']+["']\s*\(
@@ -244,17 +259,30 @@ def classify_jvm_file(
             "IT.groovy",
         )
     ):
-        if _is_executable_test(filename, content_prefix):
+        if _is_executable_test(filename, content_prefix, rel_path=posix):
             return ("test", module, pkg, "filename_test_executable")
         return ("test_helper", module, pkg, "filename_test_helper")
+
+    # Promote content-identified test files outside src/main/** and src/test/** (e.g. qa/checks/VerifyCalc.java)
+    if content_prefix and _has_strong_test_markers(content_prefix, rel_path=posix):
+        return ("test", module, pkg, "content_test_annotations")
 
     return ("production", module, pkg, "top_level_jvm_source")
 
 
-def _is_executable_test(filename: str, content: str) -> bool:
+def _has_strong_test_markers(content: str, *, rel_path: str) -> bool:
+    """Return True if comment/string-stripped JVM code contains explicit test framework markers."""
+    if not content:
+        return False
+    stripped = strip_jvm_comments_and_strings(content, rel_path=rel_path)
+    return bool(_STRONG_TEST_MARKER_RE.search(stripped))
+
+
+def _is_executable_test(filename: str, content: str, *, rel_path: str | None = None) -> bool:
     """Return True if a test-tree JVM source file contains executable test markers."""
     if content:
-        return bool(_EXECUTABLE_TEST_RE.search(content))
+        stripped = strip_jvm_comments_and_strings(content, rel_path=rel_path or filename)
+        return bool(_EXECUTABLE_TEST_RE.search(stripped))
     # Fallback only when content was unreadable/empty
     stem = PurePosixPath(filename).stem
     return stem.endswith(("Test", "Tests", "IT", "Spec", "Suite", "Fuzzer")) or stem.startswith("Test")

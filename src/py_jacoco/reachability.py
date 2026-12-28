@@ -24,9 +24,9 @@ from py_jacoco.jvm_strip import language_hint_from_path, strip_jvm_comments_and_
 from py_jacoco.models import ReachabilityLevel
 
 _PACKAGE_RE = re.compile(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;?", re.MULTILINE)
-# Matches single-line imports AND multiline Scala grouped imports `import pkg.{ ... }`
+# Matches single-line imports, semicolon-separated inline imports, AND multiline Scala grouped imports
 _IMPORT_STMT_RE = re.compile(
-    r"^\s*import\s+(static\s+)?([^\r\n;{]+(?:\{[^}]*\})?[^\r\n;]*?)\s*;?\s*$",
+    r"(?:^|;)\s*import\s+(static\s+)?([^\r\n;{]+(?:\{[^}]*\})?[^\r\n;]*?)\s*(?:;|$)",
     re.MULTILINE,
 )
 _TYPE_DECL_RE = re.compile(
@@ -214,6 +214,10 @@ class ReachabilityResult:
     total_wildcard_import_edges: int
     total_same_package_edges: int
     edges: tuple[ReachabilityEdge, ...] = ()
+    transitive_depth_limit: int | None = None
+    transitive_depth_truncated: bool = False
+    transitive_truncated_files: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
 
 
 def _resolve_fqn_to_prod_files(
@@ -264,6 +268,7 @@ def compute_jvm_reachability(
     spi_registrations: Sequence[str] = (),
     has_blackbox_harness: bool = False,
     require_symbol_match: bool = True,
+    max_transitive_depth: int | None = 2,
 ) -> ReachabilityResult:
     """Compute exact JVM test-to-production reachability with zero arbitrary caps.
 
@@ -272,7 +277,14 @@ def compute_jvm_reachability(
     wildcard-imported and same-package production files are linked to a test only when the
     stripped test source references one of the production file's declared types (or matches
     its normalized test stem), avoiding false-positive links across unrelated sibling files.
+
+    ``max_transitive_depth`` controls prod-to-prod transitive traversal (default ``2``; pass
+    ``None`` for unbounded full transitive closure). When traversal stops at a finite depth
+    with deeper reachable files remaining, ``transitive_depth_truncated=True``,
+    ``transitive_truncated_files``, and ``warnings`` report the cutoff explicitly.
     """
+    if max_transitive_depth is not None and max_transitive_depth < 0:
+        raise ValueError(f"max_transitive_depth must be non-negative or None, got {max_transitive_depth}")
     # 1. Strip & index production files by case-folded FQN and package
     fqn_to_files: dict[str, list[str]] = defaultdict(list)
     default_pkg_to_files: dict[str, list[str]] = defaultdict(list)
@@ -421,16 +433,34 @@ def compute_jvm_reachability(
     )
     transitive_reached: set[str] = set()
     frontier = set(directly_reached)
-    for _depth in range(2):
+    depth_steps = 0
+    while frontier and (max_transitive_depth is None or depth_steps < max_transitive_depth):
         next_frontier: set[str] = set()
         for node in frontier:
             for nbr in prod_adj.get(node, ()):
                 if nbr not in directly_reached and nbr not in transitive_reached:
                     transitive_reached.add(nbr)
                     next_frontier.add(nbr)
-        if not next_frontier:
-            break
         frontier = next_frontier
+        depth_steps += 1
+
+    truncated_files: list[str] = []
+    reach_warnings: list[str] = []
+    if max_transitive_depth is not None and frontier:
+        cutoff_set: set[str] = set()
+        for node in frontier:
+            for nbr in prod_adj.get(node, ()):
+                if nbr not in directly_reached and nbr not in transitive_reached:
+                    cutoff_set.add(nbr)
+        if cutoff_set:
+            truncated_files = sorted(cutoff_set)
+            sample = ", ".join(truncated_files[:5])
+            suffix = f" (+{len(truncated_files) - 5} more)" if len(truncated_files) > 5 else ""
+            reach_warnings.append(
+                f"Transitive JVM reachability stopped at depth {max_transitive_depth}; "
+                f"{len(truncated_files)} deeper reachable production file(s) were not traversed "
+                f"({sample}{suffix}). Pass max_transitive_depth=None for unbounded traversal."
+            )
 
     # 4. SPI registrations (`META-INF/services/*`)
     spi_reached: set[str] = set()
@@ -489,4 +519,8 @@ def compute_jvm_reachability(
         total_wildcard_import_edges=wildcard_edges,
         total_same_package_edges=same_pkg_edges,
         edges=tuple(edges),
+        transitive_depth_limit=max_transitive_depth,
+        transitive_depth_truncated=bool(truncated_files),
+        transitive_truncated_files=tuple(truncated_files),
+        warnings=tuple(reach_warnings),
     )

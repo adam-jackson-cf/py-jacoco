@@ -340,3 +340,81 @@ def test_discover_build_graph_enforces_containment_and_rejects_symlinks(tmp_path
     assert grd_graph.build_systems == ("gradle",)
     assert [m.name for m in grd_graph.modules] == ["grd-repo", "good"]
     assert grd_graph.modules[1].main_source_roots == ("good/src/main/java",)
+
+
+def test_large_source_file_not_silently_truncated_and_cap_emits_warnings(tmp_path: Path) -> None:
+    padding = "// " + ("x" * 100 + "\n") * 1500  # >150 KiB (well past old 128 KiB cap)
+    _write(
+        tmp_path / "src/main/java/com/acme/HugeProd.java",
+        f"package com.acme;\n{padding}public class HugeProd {{ public static class LateNested {{}} }}\n",
+    )
+    _write(
+        tmp_path / "src/test/java/com/acme/HugeTest.java",
+        f"package com.acme;\n{padding}import org.junit.jupiter.api.Test;\n"
+        "class HugeTest { @Test void checksLate() { HugeProd.LateNested n = new HugeProd.LateNested(); } }\n",
+    )
+
+    # Default (max_source_read_bytes=None): reads full file cleanly with zero truncation warnings
+    full_rep = py_jacoco.analyze_repository(tmp_path)
+    assert not any("truncated" in w.lower() for w in full_rep.warnings)
+    assert full_rep.test_files == ("src/test/java/com/acme/HugeTest.java",)
+    prod = [f for f in full_rep.files if f.role == "production"]
+    assert len(prod) == 1
+    assert prod[0].reachability == "same_package"
+
+    # Explicit read cap: surfaces explicit truncation warnings rather than silently degrading
+    capped_rep = py_jacoco.analyze_repository(tmp_path, max_source_read_bytes=4096)
+    trunc_warnings = [w for w in capped_rep.warnings if "truncated at 4096 bytes" in w]
+    assert len(trunc_warnings) == 2
+    assert any("HugeProd.java" in w for w in trunc_warnings)
+    assert any("HugeTest.java" in w for w in trunc_warnings)
+
+    with pytest.raises(ValueError, match="max_source_read_bytes"):
+        py_jacoco.analyze_repository(tmp_path, max_source_read_bytes=0)
+
+
+def test_content_identified_tests_outside_src_test(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "src/main/java/com/acme/Calc.java",
+        "package com.acme; public class Calc { public int add(int a, int b) { return a + b; } }\n",
+    )
+    _write(
+        tmp_path / "qa/checks/VerifyCalc.java",
+        "package qa.checks;\nimport com.acme.Calc;\nimport org.junit.jupiter.api.Test;\n"
+        "public class VerifyCalc { @Test void ok() { new Calc().add(1, 2); } }\n",
+    )
+    _write(
+        tmp_path / "qa/checks/VerifyKotlin.kt",
+        "package qa.checks\nimport com.acme.Calc\n"
+        "class VerifyKotlin : FunSpec({ test(\"ok\") { Calc() } })\n",
+    )
+    _write(
+        tmp_path / "qa/checks/VerifyScala.scala",
+        "package qa.checks\nimport com.acme.Calc\n"
+        "class VerifyScala extends AnyFunSuite { val c = new Calc() }\n",
+    )
+    _write(
+        tmp_path / "qa/checks/VerifyTestNG.java",
+        "package qa.checks;\nimport com.acme.Calc;\n"
+        "public class VerifyTestNG { @org.testng.annotations.Test void run() { new Calc(); } }\n",
+    )
+    # Commented/string-only @Test outside src/test must NOT be promoted to test
+    _write(
+        tmp_path / "qa/checks/CalcHelper.java",
+        'package qa.checks;\n// @Test\npublic class CalcHelper { String s = "@Test"; }\n',
+    )
+
+    rep = py_jacoco.analyze_repository(tmp_path)
+    assert set(rep.test_files) == {
+        "qa/checks/VerifyCalc.java",
+        "qa/checks/VerifyKotlin.kt",
+        "qa/checks/VerifyScala.scala",
+        "qa/checks/VerifyTestNG.java",
+    }
+    prod_paths = {f.rel_path for f in rep.files if f.role == "production"}
+    assert "src/main/java/com/acme/Calc.java" in prod_paths
+    assert "qa/checks/CalcHelper.java" in prod_paths
+    assert "qa/checks/VerifyCalc.java" not in prod_paths
+    calc = next(f for f in rep.files if f.rel_path == "src/main/java/com/acme/Calc.java")
+    assert calc.reachability == "direct_import"
+    assert len(calc.linked_tests) == 4

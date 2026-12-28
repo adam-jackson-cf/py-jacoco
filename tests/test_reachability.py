@@ -289,3 +289,60 @@ def test_groovy_spock_classified_as_executable_test(tmp_path: Path) -> None:
     assert len(prod) == 1
     assert prod[0].language == "groovy"
     assert prod[0].reachability == "same_package"
+
+
+def test_transitive_reachability_depth_diagnostics_and_unbounded_mode(tmp_path: Path) -> None:
+    # 4-hop chain: Test -> A (direct) -> B (hop 1) -> C (hop 2) -> D (hop 3)
+    prod_files = {
+        "src/main/java/com/a/A.java": "package com.a;\nimport com.b.B;\npublic class A { B b; }\n",
+        "src/main/java/com/b/B.java": "package com.b;\nimport com.c.C;\npublic class B { C c; }\n",
+        "src/main/java/com/c/C.java": "package com.c;\nimport com.d.D;\npublic class C { D d; }\n",
+        "src/main/java/com/d/D.java": "package com.d;\npublic class D {}\n",
+    }
+    test_files = {
+        "src/test/java/com/t/ATest.java": "package com.t;\nimport com.a.A;\nclass ATest { A a; }\n",
+    }
+
+    # Default depth=2 reaches A, B, C and explicitly warns about D being cut off
+    bounded = compute_jvm_reachability(prod_files=prod_files, test_files=test_files)
+    assert bounded.level_by_file["src/main/java/com/a/A.java"] == "direct_import"
+    assert bounded.level_by_file["src/main/java/com/b/B.java"] == "transitive_import"
+    assert bounded.level_by_file["src/main/java/com/c/C.java"] == "transitive_import"
+    assert bounded.level_by_file["src/main/java/com/d/D.java"] == "unreached"
+    assert bounded.transitive_depth_limit == 2
+    assert bounded.transitive_depth_truncated is True
+    assert bounded.transitive_truncated_files == ("src/main/java/com/d/D.java",)
+    assert len(bounded.warnings) == 1
+    assert "stopped at depth 2" in bounded.warnings[0]
+    assert "D.java" in bounded.warnings[0]
+
+    # Unbounded mode (max_transitive_depth=None) reaches D with zero warnings
+    unbounded = compute_jvm_reachability(
+        prod_files=prod_files,
+        test_files=test_files,
+        max_transitive_depth=None,
+    )
+    assert unbounded.level_by_file["src/main/java/com/d/D.java"] == "transitive_import"
+    assert unbounded.transitive_depth_limit is None
+    assert unbounded.transitive_depth_truncated is False
+    assert unbounded.transitive_truncated_files == ()
+    assert unbounded.warnings == ()
+
+    # End-to-end analyze_repository surfaces the transitive depth warning too
+    for rel, text in {**prod_files, **test_files}.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            text.replace("class ATest", "@org.junit.jupiter.api.Test class ATest"),
+            encoding="utf-8",
+        )
+    rep = py_jacoco.analyze_repository(tmp_path)
+    assert any("stopped at depth 2" in w for w in rep.warnings)
+
+    rep_unbounded = py_jacoco.analyze_repository(tmp_path, max_transitive_depth=None)
+    assert not any("stopped at depth" in w for w in rep_unbounded.warnings)
+    d_rec = next(f for f in rep_unbounded.files if f.rel_path == "src/main/java/com/d/D.java")
+    assert d_rec.reachability == "transitive_import"
+
+    with pytest.raises(ValueError, match="max_transitive_depth"):
+        compute_jvm_reachability(prod_files=prod_files, test_files=test_files, max_transitive_depth=-1)

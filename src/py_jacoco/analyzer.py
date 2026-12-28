@@ -51,15 +51,34 @@ _PRUNE_DIRS: frozenset[str] = frozenset({
     ".repo-test-suite",
 })
 
-_MAX_CONTENT_READ_BYTES = 131_072  # 128 KB bounded read per source file
-
-
-def _read_bounded(path: Path) -> str:
+def _read_source_file(
+    path: Path,
+    rel_path: str,
+    *,
+    max_bytes: int | None = None,
+) -> tuple[str, str | None]:
+    """Read a JVM source file in full (default) or up to ``max_bytes`` with explicit truncation warning."""
     try:
         with path.open("rb") as fh:
-            return fh.read(_MAX_CONTENT_READ_BYTES).decode("utf-8-sig", errors="replace")
-    except OSError:
-        return ""
+            if max_bytes is None:
+                raw = fh.read()
+                return raw.decode("utf-8-sig", errors="replace"), None
+            raw = fh.read(max_bytes + 1)
+    except OSError as exc:
+        return "", f"Failed to read source file {rel_path}: {exc}"
+
+    if len(raw) > max_bytes:
+        try:
+            actual_size = path.stat().st_size
+        except OSError:
+            actual_size = len(raw)
+        warning = (
+            f"Source file truncated at {max_bytes} bytes ({actual_size} bytes total): {rel_path}; "
+            "late declarations, symbols, or test annotations may be omitted."
+        )
+        return raw[:max_bytes].decode("utf-8-sig", errors="replace"), warning
+
+    return raw.decode("utf-8-sig", errors="replace"), None
 
 
 def _is_jacoco_xml_artifact(rel_posix: str) -> bool:
@@ -151,7 +170,10 @@ def _parse_any_artifact(path: Path) -> CoverageReport:
     try:
         head = decode_xml_bytes(path.read_bytes()[:1024])
     except (OSError, ValueError):
-        head = _read_bounded(path)[:512]
+        try:
+            head = path.read_bytes()[:512].decode("utf-8-sig", errors="replace")
+        except OSError:
+            head = ""
     if "<scoverage" in head:
         return parse_scoverage_xml(path)
     return parse_jacoco_xml(path)
@@ -252,6 +274,8 @@ def analyze_repository(
     artifacts: Sequence[Path | str] | None = None,
     run_tests: bool = False,
     timeout_seconds: int = DEFAULT_COLLECTION_TIMEOUT_SECONDS,
+    max_source_read_bytes: int | None = None,
+    max_transitive_depth: int | None = 2,
 ) -> CoverageReport:
     """Analyze a Java/Kotlin/Scala/Groovy repository combining runtime JaCoCo/Scoverage artifacts
     (when present) with multi-module JVM build graph and static reachability analysis.
@@ -261,14 +285,20 @@ def analyze_repository(
     - When ``run_tests=True`` (opt-in; default ``False``) and no fresh JaCoCo/Scoverage artifact
       exists, invokes the detected Maven, Gradle, or sbt coverage command bounded by
       ``timeout_seconds`` and fails closed with structured warnings on any error or missing tool.
+    - Reads JVM source files in full by default (``max_source_read_bytes=None``); when a cap is
+      configured, oversized files emit explicit truncation warnings rather than silently degrading.
     - Files not covered by a runtime artifact remain ``status="unmeasured"`` with
       ``coverage_pct=None`` (never fabricated).
     """
+    if max_source_read_bytes is not None and max_source_read_bytes <= 0:
+        raise ValueError(f"max_source_read_bytes must be positive, got {max_source_read_bytes}")
+
     resolved_root = Path(repo_root).resolve()
     if not resolved_root.is_dir():
         raise FileNotFoundError(f"Repository directory does not exist: {resolved_root}")
 
     build_graph = discover_build_graph(resolved_root)
+    warnings: list[str] = []
 
     # 1. Walk repository once to collect JVM sources and auxiliary harness files
     jvm_rel_paths: list[str] = []
@@ -313,7 +343,13 @@ def analyze_repository(
     non_executable_files: list[tuple[str, str, str, str]] = []
 
     for rel in jvm_rel_paths:
-        content = _read_bounded(resolved_root / rel)
+        content, read_warning = _read_source_file(
+            resolved_root / rel,
+            rel,
+            max_bytes=max_source_read_bytes,
+        )
+        if read_warning is not None:
+            warnings.append(read_warning)
         role, module, pkg, reason = classify_jvm_file(rel, content_prefix=content)
         if role == "production":
             prod_contents[rel] = content
@@ -352,10 +388,11 @@ def analyze_repository(
         test_packages=test_packages,
         spi_registrations=harness_signals.spi_registrations,
         has_blackbox_harness=has_blackbox,
+        max_transitive_depth=max_transitive_depth,
     )
+    warnings.extend(reach.warnings)
 
     # 5. Discover / optionally collect / load runtime coverage artifacts
-    warnings: list[str] = []
     artifact_paths: list[Path]
     if artifacts is not None:
         artifact_paths = [Path(a).resolve() for a in artifacts]
