@@ -445,8 +445,11 @@ def parse_scoverage_xml(source: Path | str | bytes) -> CoverageReport:
 
                     # Fallback when <class> attributes are present but no <statements> children exist
                     if cls_stmt_covered == 0 and cls_stmt_missed == 0:
-                        attr_total = _parse_int(cls_el.attrib.get("statement-count"))
-                        attr_cov = _parse_int(cls_el.attrib.get("statements-invoked"))
+                        attr_total = _parse_non_negative_int(cls_el.attrib.get("statement-count"))
+                        attr_cov = min(
+                            attr_total,
+                            _parse_non_negative_int(cls_el.attrib.get("statements-invoked")),
+                        )
                         if attr_total > 0:
                             cls_stmt_covered = attr_cov
                             cls_stmt_missed = max(0, attr_total - attr_cov)
@@ -524,8 +527,11 @@ def parse_scoverage_xml(source: Path | str | bytes) -> CoverageReport:
     report_counters = sum_counters([p.counters for p in packages])
     # Fallback to root attributes if no <packages> were present
     if not packages:
-        stmt_total = _parse_int(root.attrib.get("statement-count"))
-        stmt_cov = _parse_int(root.attrib.get("statements-invoked"))
+        stmt_total = _parse_non_negative_int(root.attrib.get("statement-count"))
+        stmt_cov = min(
+            stmt_total,
+            _parse_non_negative_int(root.attrib.get("statements-invoked")),
+        )
         if stmt_total > 0:
             report_counters["INSTRUCTION"] = Counter(
                 "INSTRUCTION", missed=max(0, stmt_total - stmt_cov), covered=stmt_cov

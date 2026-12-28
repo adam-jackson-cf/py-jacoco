@@ -330,6 +330,37 @@ def test_jacoco_xml_strict_positive_lines_and_non_negative_counters() -> None:
     assert rep.line_counter.covered == 2
 
 
+def test_scoverage_fallback_negative_counts_clamped() -> None:
+    cls_fallback_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <scoverage statement-count="5" statements-invoked="-3" version="1.0">
+      <packages>
+        <package name="com.ex">
+          <classes>
+            <class name="com.ex.Neg" filename="Neg.scala" statement-count="5" statements-invoked="-3"/>
+          </classes>
+        </package>
+      </packages>
+    </scoverage>
+    """
+    rep1 = py_jacoco.parse_scoverage_xml(cls_fallback_xml)
+    assert rep1.instruction_counter.covered == 0
+    assert rep1.instruction_counter.missed == 5
+
+    root_fallback_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <scoverage statement-count="4" statements-invoked="-2" version="1.0"/>
+    """
+    rep2 = py_jacoco.parse_scoverage_xml(root_fallback_xml)
+    assert rep2.instruction_counter.covered == 0
+    assert rep2.instruction_counter.missed == 4
+
+    over_invoked_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <scoverage statement-count="4" statements-invoked="10" version="1.0"/>
+    """
+    rep3 = py_jacoco.parse_scoverage_xml(over_invoked_xml)
+    assert rep3.instruction_counter.covered == 4
+    assert rep3.instruction_counter.missed == 0
+
+
 def test_grouped_aggregate_jacoco_xml() -> None:
     agg_xml = """<?xml version="1.0" encoding="UTF-8"?>
     <!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">

@@ -5,6 +5,14 @@ All notable changes to `py-jacoco` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-28
+
+### Security
+- Hardened `discover_build_graph()` (`pom.xml`, `settings.gradle[.kts]`, `build.gradle[.kts]`, and standard source root discovery) to reject symlinks (both files and intermediate directories) and strictly enforce `repo_root` containment against `../` traversal and absolute paths in `<module>`, `<sourceDirectory>`, `<testSourceDirectory>`, and Gradle `projectDir` overrides.
+
+### Fixed
+- Clamped negative Scoverage fallback `statement-count` / `statements-invoked` attributes to non-negative bounds in `parse_scoverage_xml()`.
+
 ## [0.1.2] - 2026-12-28
 
 ### Security

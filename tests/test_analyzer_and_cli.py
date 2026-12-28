@@ -272,3 +272,71 @@ def test_discover_coverage_artifacts_skips_symlinks(tmp_path: Path) -> None:
 
     discovered = py_jacoco.discover_coverage_artifacts(repo)
     assert discovered == [real_xml.resolve()]
+
+
+def test_discover_build_graph_enforces_containment_and_rejects_symlinks(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    _write(outside / "pom.xml", "<project><artifactId>escaped-maven</artifactId></project>")
+    _write(outside / "src/main/java/Escape.java", "public class Escape {}\n")
+    _write(outside / "settings.gradle", "include ':evil'\n")
+
+    # 1. Symlinked root pom.xml & symlinked settings.gradle are ignored completely
+    sym_repo = tmp_path / "sym-repo"
+    sym_repo.mkdir()
+    (sym_repo / "pom.xml").symlink_to(outside / "pom.xml")
+    (sym_repo / "settings.gradle").symlink_to(outside / "settings.gradle")
+    sym_graph = py_jacoco.discover_build_graph(sym_repo)
+    assert sym_graph.build_systems == ()
+    assert sym_graph.modules == ()
+
+    # 2. Maven <module> traversal (../outside and /abs/path) + symlinked source dir rejected
+    mvn_repo = tmp_path / "mvn-repo"
+    _write(
+        mvn_repo / "pom.xml",
+        f"""<project>
+          <artifactId>root-mod</artifactId>
+          <modules>
+            <module>../outside</module>
+            <module>{outside.as_posix()}</module>
+            <module>good-mod</module>
+            <module>sym-mod</module>
+          </modules>
+          <build>
+            <sourceDirectory>../outside/src/main/java</sourceDirectory>
+            <testSourceDirectory>{(outside / "src/main/java").as_posix()}</testSourceDirectory>
+          </build>
+        </project>""",
+    )
+    _write(mvn_repo / "good-mod/pom.xml", "<project><artifactId>good-mod</artifactId></project>")
+    (mvn_repo / "good-mod/src/main/java").mkdir(parents=True)
+    (mvn_repo / "good-mod/src/main/kotlin").symlink_to(outside / "src/main/java")
+    (mvn_repo / "sym-mod").symlink_to(outside)
+
+    mvn_graph = py_jacoco.discover_build_graph(mvn_repo)
+    assert mvn_graph.build_systems == ("maven",)
+    mod_names = [m.name for m in mvn_graph.modules]
+    assert mod_names == ["root-mod", "good-mod"]
+    good_mod = next(m for m in mvn_graph.modules if m.name == "good-mod")
+    assert good_mod.main_source_roots == ("good-mod/src/main/java",)
+    root_mod = next(m for m in mvn_graph.modules if m.name == "root-mod")
+    assert root_mod.main_source_roots == ()
+    assert root_mod.test_source_roots == ()
+
+    # 3. Gradle projectDir traversal (../outside, /abs/path, and symlinked subdir) rejected
+    grd_repo = tmp_path / "grd-repo"
+    _write(
+        grd_repo / "settings.gradle",
+        f"""
+        include ':good', ':rel_escape', ':abs_escape', ':sym_escape'
+        project(':rel_escape').projectDir = new File(rootDir, '../outside')
+        project(':abs_escape').projectDir = new File('{outside.as_posix()}')
+        project(':sym_escape').projectDir = new File(rootDir, 'sym-sub')
+        """,
+    )
+    (grd_repo / "good/src/main/java").mkdir(parents=True)
+    (grd_repo / "sym-sub").symlink_to(outside)
+
+    grd_graph = py_jacoco.discover_build_graph(grd_repo)
+    assert grd_graph.build_systems == ("gradle",)
+    assert [m.name for m in grd_graph.modules] == ["grd-repo", "good"]
+    assert grd_graph.modules[1].main_source_roots == ("good/src/main/java",)

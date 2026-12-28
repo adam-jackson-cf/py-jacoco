@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 from py_jacoco.analyzer import analyze_repository, discover_coverage_artifacts
 from py_jacoco.build_graph import BuildGraph, ModuleInfo, discover_build_graph
